@@ -22,7 +22,8 @@ with performance:
         st.caption(f"Frozen 2025 evaluation: {m['rows']:,} county-episode rows. No model fitting or test-label access occurs in this app.")
         comparison = pd.DataFrame({"Metric": ["Average precision", "Brier score", "Recall at top 10%"], "Model": [m["pr_auc"], m["brier"], m["recall_top10"]], "Reference": [m["reference_pr_auc"], m["reference_brier"], m["reference_recall_top10"]]})
         st.dataframe(comparison, hide_index=True)
-        st.bar_chart(comparison.set_index("Metric"))
+        st.bar_chart(comparison, x="Metric", y=["Model", "Reference"], stack=False)
+        st.caption("Scores are shown separately on a zero-based scale; lower Brier is better.")
         with st.expander("Evaluation limitations"):
             for item in result["limitations"]:
                 st.write("• " + item)
