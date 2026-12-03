@@ -165,3 +165,7 @@ models/              ignored model runs and historical artifacts
 History features retain other-training-year aggregation with full-training priors;
 labels retain hour alignment. These limitations are explicit in the dataset guide.
 A chronological forecast experiment requires a separate dataset revision.
+
+## Streamlit dashboard (deployment bonus)
+
+The [deployment guide](deployment/README.md) describes the interactive evaluation and county-priority viewer. Run `python -m pip install -r deployment/requirements.txt` and `python -m streamlit run deployment/app.py` from the repository root. The dashboard reads committed aggregate evaluation metrics and accepts authorized precomputed probabilities; its built-in example is fictional. It does not run the frozen predictor or provide real-time forecasts. Public hosting awaits repository-owner authorization; URL, runtime verification and live demonstration are pending.
