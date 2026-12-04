@@ -34,8 +34,11 @@ from .evaluation import validate_frame, validate_probabilities, evaluate, naive_
 from .features import development_frames
 
 
+BOOSTING_PARAMETERS = ("learning_rate", "max_depth", "n_estimators")
+
+
+# Median imputation is learned only by fit(train); trees need no scaling.
 def build_model(n_estimators=100, learning_rate=0.1, max_depth=3):
-    """Median imputation is learned only by fit(train); trees need no scaling."""
     from sklearn.ensemble import GradientBoostingClassifier
     from sklearn.impute import SimpleImputer
     from sklearn.pipeline import make_pipeline
@@ -53,8 +56,8 @@ def build_model(n_estimators=100, learning_rate=0.1, max_depth=3):
     )
 
 
+# Small deterministic schema-compatible fixtures, unrelated to real outages.
 def synthetic_frames():
-    """Small deterministic schema-compatible fixtures, unrelated to real outages."""
     import numpy as np
     import pandas as pd
     from .config import FAMILIES
@@ -99,8 +102,8 @@ class ModelResult:
     config: dict
 
 
+# Read explicit train/validation filenames and return actual source descriptors.
 def load_model_data(paths=None):
-    """Read explicit train/validation filenames and return actual source descriptors."""
     paths = paths or ProjectPaths()
     sources = [
         paths.resolve("processed/model_table/" + name)
@@ -110,6 +113,7 @@ def load_model_data(paths=None):
     return train, validation, sources
 
 
+# Fit on training only and return results; never write files or upload implicitly.
 def fit_model(
     train,
     validation,
@@ -122,7 +126,6 @@ def fit_model(
     max_depth=3,
     smoke_test=False,
 ):
-    """Fit on training only and return results; never write files or upload implicitly."""
     if kind not in {"boosting", "baseline"}:
         raise ValueError("Model kind must be baseline or boosting")
     features = FEATURES if kind == "boosting" else BASE_FEATURES
@@ -212,8 +215,8 @@ def fit_model(
     return ModelResult(model, predictions, metrics, tables, config)
 
 
+# Save a complete validated run, including model round-trip and scoring evidence.
 def save_run(result, directory, validation, train):
-    """Save a complete validated run, including model round-trip and scoring evidence."""
     from .plots import calibration_plot, pr_curve_plot
     import matplotlib.pyplot as plt
 
@@ -265,22 +268,8 @@ def save_run(result, directory, validation, train):
                 plt.close(fig)
 
 
-def tune_model(
-    train,
-    validation,
-    *,
-    n_trials=12,
-    parameter_space=None,
-    sources=(),
-    bootstrap=False,
-    smoke_test=False,
-):
-    """Select boosting parameters by 2024 AP; fit every candidate on training only.
-
-    Returns the winning fitted pipeline with trial scores and search provenance.
-    Validation is used for selection, so its metrics are development estimates.
-    No files are written and no test data or external services are accessed.
-    """
+# Validate the search space and sample distinct boosting configurations with the project seed.
+def boosting_candidates(n_trials, smoke_test, parameter_space=None):
     from sklearn.model_selection import ParameterSampler
 
     if isinstance(n_trials, bool) or not isinstance(n_trials, int) or n_trials < 1:
@@ -291,9 +280,8 @@ def tune_model(
             "learning_rate": [0.03, 0.1] if smoke_test else [0.01, 0.03, 0.1, 0.2],
             "max_depth": [1, 2] if smoke_test else [1, 2, 3],
         }
-    allowed = {"n_estimators", "learning_rate", "max_depth"}
-    if not parameter_space or not set(parameter_space) <= allowed:
-        raise ValueError(f"Search parameters must be a nonempty subset of {sorted(allowed)}")
+    if not parameter_space or not set(parameter_space).issubset(BOOSTING_PARAMETERS):
+        raise ValueError(f"Search parameters must be a nonempty subset of {list(BOOSTING_PARAMETERS)}")
     # Finite lists make the complete search space serializable and sample without replacement.
     if any(not isinstance(values, (list, tuple)) or not values for values in parameter_space.values()):
         raise ValueError("Each search parameter needs a nonempty list or tuple")
@@ -312,6 +300,21 @@ def tune_model(
         n_iter=min(n_trials, int(np.prod([len(v) for v in parameter_space.values()]))),
         random_state=SEED,
     ))
+    return parameter_space, candidates
+
+
+# Select boosting parameters by 2024 AP; fit every candidate on training only.
+def tune_model(
+    train,
+    validation,
+    *,
+    n_trials=12,
+    parameter_space=None,
+    sources=(),
+    bootstrap=False,
+    smoke_test=False,
+):
+    parameter_space, candidates = boosting_candidates(n_trials, smoke_test, parameter_space)
     train, validation = development_frames(train, validation)
     started = time.perf_counter()
     best = None
@@ -326,7 +329,7 @@ def tune_model(
             raise ValueError(f"Trial {trial} produced a nonfinite average precision")
         trials.append({
             "trial": trial,
-            **{name: result.config["parameters"][name] for name in sorted(allowed)},
+            **{name: result.config["parameters"][name] for name in BOOSTING_PARAMETERS},
             "pr_auc": score,
             "brier": result.metrics["brier"],
             "fit_seconds": result.config["fit_seconds"],
@@ -355,7 +358,7 @@ def tune_model(
         "completed_trials": len(trials),
         "best_trial": best_trial,
         "best_score": float(best.metrics["pr_auc"]),
-        "best_parameters": {name: best.config["parameters"][name] for name in sorted(allowed)},
+        "best_parameters": {name: best.config["parameters"][name] for name in BOOSTING_PARAMETERS},
         "search_seconds": time.perf_counter() - started,
     }
     best.config["limitations"].append(
@@ -364,6 +367,7 @@ def tune_model(
     return best
 
 
+# Run training or upload an existing run with the requested CLI options.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

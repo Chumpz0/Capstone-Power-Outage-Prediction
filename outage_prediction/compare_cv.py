@@ -15,13 +15,9 @@ from .evaluation import (
 from .nested_cv import rebuild_history, year_folds
 
 
+# Compare saved predictions with each fold's benchmark and bootstrap the AP gain.
 def compare_predictions(train, predictions, *, outer_folds=3, n_boot=N_BOOT, seed=SEED,
                         progress=None):
-    """Paired comparisons on exact outer rows, with whole-episode AP-gain intervals.
-
-    Intervals condition on the saved fitted models and do not repeat selection or
-    training. Each year uses its own past-only, episode-purged reference training.
-    """
     validate_frame(train, "train")
     if isinstance(n_boot, bool) or not isinstance(n_boot, int) or n_boot < 1:
         raise ValueError("n_boot must be a positive integer")
@@ -32,7 +28,7 @@ def compare_predictions(train, predictions, *, outer_folds=3, n_boot=N_BOOT, see
     if predictions[keys].isna().any().any() or predictions.duplicated(keys).any():
         raise ValueError("Prediction keys must be present and unique")
     folds = year_folds(train, outer_folds)
-    expected = pd.concat([held for _, held, _ in folds])
+    expected = pd.concat([held[keys + ["target"]] for _, held, _ in folds])
     if len(predictions) != len(expected):
         raise ValueError("Prediction rows do not match outer-fold rows")
     expected_index = pd.MultiIndex.from_frame(expected[keys])
@@ -43,12 +39,12 @@ def compare_predictions(train, predictions, *, outer_folds=3, n_boot=N_BOOT, see
     if not np.array_equal(aligned.target.to_numpy(), expected.target.to_numpy()):
         raise ValueError("Saved prediction targets do not match source outcomes")
     validate_probabilities(expected, aligned.probability.to_numpy())
-    rows, scored = [], []
+    rows, benchmark_blocks = [], []
 
-    def score(frame, scope, purged=None):
+    # Record paired metrics for one year or the pooled outer predictions.
+    def score(frame, reference, scope, purged=None):
         y = frame.target.to_numpy()
         p = frame.probability.to_numpy()
-        reference = frame.reference_probability.to_numpy()
         low, high = bootstrap_gain(
             y, p, reference, frame.episode_id.to_numpy(), n_boot=n_boot, seed=seed,
         )
@@ -77,17 +73,18 @@ def compare_predictions(train, predictions, *, outer_folds=3, n_boot=N_BOOT, see
     offset = 0
     for fold_train, held, purged in folds:
         local_train, local_held = rebuild_history(fold_train, held)
-        block = aligned.iloc[offset:offset + len(held)].copy()
-        block["reference_probability"] = validate_probabilities(
+        block = aligned.iloc[offset:offset + len(held)]
+        benchmark = validate_probabilities(
             local_held, naive_rules(local_train, local_held)["family_x_history"],
         )
-        score(block, str(int(held.year.iloc[0])), purged)
-        scored.append(block)
+        score(block, benchmark, str(int(held.year.iloc[0])), purged)
+        benchmark_blocks.append(benchmark)
         offset += len(held)
-    score(pd.concat(scored, ignore_index=True), "pooled")
+    score(aligned, np.concatenate(benchmark_blocks), "pooled")
     return pd.DataFrame(rows)
 
 
+# Verify a saved run and write annual and pooled comparison results.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)

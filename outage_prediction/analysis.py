@@ -7,6 +7,7 @@ from sklearn.metrics import roc_auc_score
 
 from .config import (
     ProjectPaths,
+    TARGET_PCT,
     TRAIN_FIRST,
     TRAIN_LAST,
     WINDOW_HOURS,
@@ -195,15 +196,13 @@ FEATURE_DICTIONARY = {
 }
 
 
+# Convert numeric/nullable/bool features to floats without filling missing observations.
 def as_num(series):
-    """Convert numeric/nullable/bool features to floats without filling missing observations."""
-    return pd.to_numeric(
-        series.astype("float64") if series.dtype == bool else series, errors="coerce"
-    ).astype(float)
+    return pd.to_numeric(series, errors="coerce").astype(float)
 
 
+# Load train/validation outcomes and test features; reject outcomes in test features.
 def load_analysis_data(paths=None):
-    """Load train/validation outcomes and test features; reject outcomes in test features."""
     paths = paths or ProjectPaths()
     train, validation, _ = load_model_data(paths)
     test = pd.read_parquet(
@@ -214,12 +213,8 @@ def load_analysis_data(paths=None):
     return train, validation, test
 
 
+# Inventory local sources and check keys, labels, and years in the training split.
 def audit_sources(paths=None):
-    """Inspect source schemas and training-data quality, without opening raw/test outcomes.
-
-    The inventory includes local file/directory presence for all source years;
-    outcome nulls, ranges, duplicates and family checks use training rows only.
-    """
     paths = paths or ProjectPaths()
     inventory = []
     for logical in [
@@ -269,14 +264,8 @@ def audit_sources(paths=None):
     }
 
 
+# Inventory raw years and audit training records using the on-disk cache.
 def audit_raw(paths=None):
-    """Optionally audit large raw sources without analyzing held-out outcomes.
-
-    This explicitly builds/reuses the content-identified raw cache. All-year
-    inventory counts use source years only. Outage quality and storm-type
-    summaries are restricted to training years before aggregation. Unlike the
-    historical raw notebook, no 2025 storm/outage signal is computed.
-    """
     paths = paths or ProjectPaths()
     with connection(paths, cached=True) as con:
         load_raw(con, paths)
@@ -324,8 +313,8 @@ def audit_raw(paths=None):
     }
 
 
+# Return training-year significant outage days and state exposure-adjusted summaries.
 def event_county_days(con):
-    """Return training-year significant outage days and state exposure-adjusted summaries."""
     q = partial(query, con)
     # A county-day counts when the worst hour that day had >= 1% of customers out.
     # Coverage eligibility comes from the prepared observation table.
@@ -356,8 +345,8 @@ def event_county_days(con):
     return state_days
 
 
+# Return training event-level outage peaks and same-hours/prior-week comparison.
 def event_storm_peaks(con):
-    """Return training event-level outage peaks and same-hours/prior-week comparison."""
     q = partial(query, con)
     con.execute(f"""
     CREATE TEMP TABLE sc AS
@@ -412,8 +401,8 @@ def event_storm_peaks(con):
     return peaks, by_type
 
 
+# Compute original event-level EDA using 2017-2023 outcomes only.
 def event_tables(paths=None):
-    """Compute original event-level EDA using 2017-2023 outcomes only."""
     with connection(paths) as con:
         attach_prepared(con, paths or ProjectPaths())
         state_days = event_county_days(con)
@@ -444,8 +433,8 @@ def event_tables(paths=None):
         }
 
 
+# Return split sizes and yearly prevalence; test prevalence stays missing.
 def dataset_overview(train, validation, test):
-    """Return split sizes and yearly prevalence; test prevalence stays missing."""
     frames = [("train", train), ("validation", validation), ("test", test)]
     overview = pd.DataFrame(
         [
@@ -462,27 +451,30 @@ def dataset_overview(train, validation, test):
         ]
     )
     by_year = (
-        pd.concat([train, validation, test])[["year"]]
+        pd.concat([frame[["year"]] for _, frame in frames])
         .value_counts()
         .sort_index()
         .rename("rows")
         .reset_index()
     )
     by_year["positive_rate"] = by_year.year.map(
-        pd.concat([train, validation]).groupby("year").target.mean()
+        pd.concat([frame[["year", "target"]] for frame in (train, validation)])
+        .groupby("year").target.mean()
     )
     return overview, by_year
 
 
+# List released feature columns in file order, excluding row identifiers.
+def _input_columns(test):
+    identifiers = {"fips", "episode_id", "state_abbr", "fema_region", "year", "t0"}
+    return [column for column in test if column not in identifiers]
+
+
+# Return canonical field descriptions and split missingness, training statistics only.
 def feature_dictionary(train, validation, test):
-    """Return canonical field descriptions and split missingness, training statistics only."""
     if set(FEATURE_DICTIONARY) != set(train.columns):
         raise ValueError("Feature dictionary does not match the model-table schema")
-    features = [
-        c
-        for c in test
-        if c not in {"fips", "episode_id", "state_abbr", "fema_region", "year", "t0"}
-    ]
+    features = _input_columns(test)
     rows = []
     for col, (group, unit, desc) in FEATURE_DICTIONARY.items():
         s = train[col]
@@ -518,8 +510,8 @@ def feature_dictionary(train, validation, test):
     return pd.DataFrame(rows)
 
 
+# Score each observed training feature alone; direction is descriptive, not model performance.
 def feature_signal(train, features):
-    """Score each observed training feature alone; direction is descriptive, not model performance."""
     rows = []
     for col in features:
         x = as_num(train[col])
@@ -569,24 +561,25 @@ CURVES = [
 ]
 
 
+# Return original quantile/value-bin outage rates; ties remain together.
 def feature_bins(train):
-    """Return original quantile/value-bin outage rates; ties remain together."""
     rows = []
     for col in CURVES:
-        x, y = as_num(train[col]), train.target
-        ok = x.notna()
-        if not ok.any():
+        x = as_num(train[col])
+        observed = x.notna()
+        x = x[observed]
+        if x.empty:
             continue
         if col in ("month", "local_hour"):
-            bins = x[ok]
+            bins = x
         elif col == "share_zone_coded":
-            bins = pd.cut(x[ok], [-0.001, 0, 0.5, 0.999, 1])
+            bins = pd.cut(x, [-0.001, 0, 0.5, 0.999, 1])
         else:
             bins = (
-                pd.qcut(x[ok], 10, duplicates="drop") if x[ok].nunique() > 10 else x[ok]
+                pd.qcut(x, 10, duplicates="drop") if x.nunique() > 10 else x
             )
         g = (
-            pd.DataFrame({"x": x[ok], "y": y[ok], "b": bins})
+            pd.DataFrame({"x": x, "y": train.target[observed], "b": bins})
             .groupby("b", observed=True)
             .agg(x=("x", "median"), rate=("y", "mean"), rows=("y", "size"))
         )
@@ -594,8 +587,8 @@ def feature_bins(train):
     return pd.DataFrame(rows)
 
 
+# Return training storm-family, mapping, and preceding-hour outage profiles.
 def family_profiles(train):
-    """Return training storm-family, mapping, and preceding-hour outage profiles."""
     fam = pd.DataFrame(
         [
             {
@@ -634,12 +627,10 @@ def family_profiles(train):
     return fam, loc, pre_t
 
 
+# Compare observed distributions; return NaN when either has no observations.
+# Missingness is reported alongside PSI, not interpreted as a measured shift.
+# Training quantiles define continuous bins; small discrete domains use shares.
 def psi(ref, new, bins=10):
-    """Compare observed distributions; return NaN when either has no observations.
-
-    Missingness is reported alongside PSI, not interpreted as a measured shift.
-    Training quantiles define continuous bins; small discrete domains use shares.
-    """
     ref, new = ref.dropna(), new.dropna()
     if ref.empty or new.empty:
         return np.nan
@@ -661,8 +652,8 @@ def psi(ref, new, bins=10):
     return float(((q - p) * np.log(q / p)).sum())
 
 
+# Return split distribution shifts plus missing/observed counts and availability status.
 def feature_drift(train, validation, test, features):
-    """Return split distribution shifts plus missing/observed counts and availability status."""
     rows = []
     for col in features:
         values = {
@@ -696,10 +687,9 @@ def feature_drift(train, validation, test, features):
     return pd.DataFrame(rows).sort_values("psi_test", ascending=False)
 
 
+# Build ML-ready EDA tables; target relationships always use training rows only.
 def model_tables(train, validation, test):
-    """Build ML-ready EDA tables; target relationships always use training rows only."""
-    ids = {"fips", "episode_id", "state_abbr", "fema_region", "year", "t0"}
-    features = [c for c in test if c not in ids]
+    features = _input_columns(test)
     require_checks(
         {
             "no test outcomes": not any(
@@ -709,13 +699,13 @@ def model_tables(train, validation, test):
             < validation.year.min()
             <= validation.year.max()
             < test.year.min(),
-            "unique keys": not pd.concat([train, validation, test])[
-                ["fips", "episode_id"]
-            ]
+            "unique keys": not pd.concat(
+                [frame[["fips", "episode_id"]] for frame in (train, validation, test)]
+            )
             .duplicated()
             .any(),
             "training target definition": train.target.eq(
-                (train.retro_peak_24h >= 0.05).astype(int)
+                (train.retro_peak_24h >= TARGET_PCT).astype(int)
             ).all(),
         },
         name="EDA inputs",

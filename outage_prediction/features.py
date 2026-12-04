@@ -21,6 +21,7 @@ from .config import (
     TARGET_PCT,
     WINDOW_HOURS,
     HISTORY_PRIOR,
+    STORM_FEATURES,
     HISTORY_FEATURES,
     STATE_UTC_OFFSET,
     TYPE_GROUPS,
@@ -33,13 +34,13 @@ from .config import (
 from .dataset import connection, attach_prepared, query
 
 
+# Quote domain string literals for the fixed project taxonomy.
 def sql_list(values):
-    """Quote domain string literals for the fixed project taxonomy."""
     return ", ".join("'" + value.replace("'", "''") + "'" for value in values)
 
 
+# Register in-scope lower-48/DC storm-county reports on the caller connection.
 def scope_storms(con):
-    """Register in-scope lower-48/DC storm-county reports on the caller connection."""
     # Apply model scope to the prepared storm-county table.
     # The inner join on the county lookup with the state list also drops unknown FIPS codes
 
@@ -63,8 +64,8 @@ def scope_storms(con):
     """)
 
 
+# Register whole-episode storm counts and size; these are retrospective proxies.
 def aggregate_episodes(con):
-    """Register whole-episode storm counts and size; these are retrospective proxies."""
     # t0 = first report of the episode in that county. Storm features summarise the WHOLE episode
     # (user decision: the observed episode stands in for a storm forecast).
     con.execute("""
@@ -109,8 +110,8 @@ def aggregate_episodes(con):
     """)
 
 
+# Require coverage on the UTC dates containing label hours 0 and 23.
 def select_observed_episodes(con):
-    """Require coverage on the UTC dates containing label hours 0 and 23."""
     # Missing outage rows mean "0 or no data", so the label is only trusted when the county was observed
     # on the start day AND on the day the 24 h window ends (user decision: drop unobserved rows;
     # checking the end day too is a provisional engineering default, it catches the Dec 31 gaps).
@@ -128,8 +129,8 @@ def select_observed_episodes(con):
     """)
 
 
+# Return labels in [floor_hour(t0), floor_hour(t0)+24h); preceding hours supply pre-storm levels.
 def label_episodes(con, *, write_holdout=False):
-    """Return labels in [floor_hour(t0), floor_hour(t0)+24h); preceding hours supply pre-storm levels."""
     q = partial(query, con)
     can_label = "TRUE" if write_holdout else f"e.year < {TEST_YEAR}"
     # Hours 0..23 from the start hour  -> peak % out in the window -> target (>= 5%).
@@ -176,8 +177,8 @@ def label_episodes(con, *, write_holdout=False):
     return df
 
 
+# Add approximate local standard-time hour and county/episode log transforms.
 def add_county_time_features(df):
-    """Add approximate local standard-time hour and county/episode log transforms."""
     df = df.copy()
     df["month"] = df["t0"].dt.month
     df["local_hour"] = (df["t0"].dt.hour + df["state_abbr"].map(STATE_UTC_OFFSET)) % 24
@@ -188,8 +189,8 @@ def add_county_time_features(df):
     return df
 
 
+# Preserve leave-one-year-out county sums with full-training priors; returns a new frame.
 def add_history(df):
-    """Preserve leave-one-year-out county sums with full-training priors; returns a new frame."""
     df = df.copy()
     train = df[df["split"] == "train"]
     p0 = train["target"].mean()
@@ -260,24 +261,13 @@ def development_frames(train, validation):
     return train, validation
 
 
+# Return a sorted modeling table, feature names and analysis-only outcome names.
 def assemble_table(df):
-    """Return a sorted modeling table, feature names and analysis-only outcome names."""
     ID_COLS = ["fips", "episode_id", "state_abbr", "fema_region", "year", "t0"]
     FEATURES = [
         # storm (whole-episode summary)
         "n_events",
-        "n_tstm_wind",
-        "n_hail",
-        "n_tornado",
-        "n_high_wind",
-        "n_flood",
-        "n_winter",
-        "n_ice_storm",
-        "n_tropical",
-        "n_cold",
-        "n_lightning",
-        "n_wildfire",
-        "n_other",
+        *STORM_FEATURES,
         "n_county_coded",
         "n_zone_coded",
         "share_zone_coded",
@@ -302,9 +292,7 @@ def assemble_table(df):
         "pre_peak_24h",
         "pct_out_at_start",
         # county history (training years only)
-        "hist_episodes",
-        "hist_outage_rate",
-        "hist_mean_peak",
+        *HISTORY_FEATURES,
     ]
     # Known only after the window: kept for analysis, never as model inputs (retro_ prefix)
     RETRO = {
@@ -322,8 +310,8 @@ def assemble_table(df):
     return table, FEATURES, RETRO
 
 
+# Enforce model-table keys, labels, time splits and feature/outcome separation.
 def validate_table(table, features, *, write_holdout=False):
-    """Enforce model-table keys, labels, time splits and feature/outcome separation."""
     labeled = table if write_holdout else table.loc[table.split.ne("test")]
     outcome_columns = ["target", *(c for c in table if c.startswith("retro_"))]
     require_checks(
@@ -359,8 +347,8 @@ def validate_table(table, features, *, write_holdout=False):
     )
 
 
+# Transform registered prepared views; no file persistence or report side effects.
 def build_table(con, *, write_holdout=False):
-    """Transform registered prepared views; no file persistence or report side effects."""
     scope_storms(con)
     aggregate_episodes(con)
     select_observed_episodes(con)
@@ -370,12 +358,8 @@ def build_table(con, *, write_holdout=False):
     return table, features, retro
 
 
+# Publish train/validation/test-feature files; creating sealed labels is explicit.
 def build(paths=None, *, export_dir=None, write_holdout=False):
-    """Publish train/validation/test-feature files; creating sealed labels is explicit.
-
-    This rebuild reads prepared raw outcomes. It is not called by notebook analysis
-    or verification of the existing release. Existing holdout files are never read.
-    """
     paths = paths or ProjectPaths()
     with connection(paths) as con:
         attach_prepared(con, paths)
@@ -404,6 +388,7 @@ def build(paths=None, *, export_dir=None, write_holdout=False):
     return summary
 
 
+# Build the modeling release using the selected data and export paths.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["build"])

@@ -26,14 +26,14 @@ from .config import (
 )
 
 
+# Run SQL on the caller-owned connection and return a DataFrame.
 def query(con, sql):
-    """Run SQL on the caller-owned connection and return a DataFrame."""
     return con.execute(sql).df()
 
 
+# Open a temporary or cached DuckDB connection with the requested memory limit.
 @contextmanager
 def connection(paths=None, *, cached=False, memory_limit="16GB"):
-    """Own a DuckDB connection; configure remote credentials only for explicit remote reads."""
     paths = paths or ProjectPaths()
     if cached:
         paths.cache.mkdir(parents=True, exist_ok=True)
@@ -45,8 +45,8 @@ def connection(paths=None, *, cached=False, memory_limit="16GB"):
         con.close()
 
 
+# Enable credential-chain access only when a resolved source is remote.
 def reader_path(con, source):
-    """Enable credential-chain access only when a resolved source is remote."""
     if source.revision:
         con.execute(
             "CREATE OR REPLACE SECRET hf (TYPE huggingface, PROVIDER credential_chain)"
@@ -54,8 +54,8 @@ def reader_path(con, source):
     return source.path.replace("'", "''")
 
 
+# Register cleaned source views without loading labels or fitting models.
 def attach_prepared(con, paths):
-    """Register cleaned source views without loading labels or fitting models."""
     names = {
         "hourly": "outages_hourly",
         "observed": "county_observed_daily.parquet",
@@ -72,12 +72,8 @@ def attach_prepared(con, paths):
         )
 
 
+# Rebuild the raw text tables when their sources or cache version change.
 def load_raw(con, paths):
-    """Reuse raw caches only when content identities and transformation version match.
-
-    A legacy or changed cache is rebuilt explicitly during preparation; notebook
-    imports never invoke this operation. All raw columns stay text.
-    """
     inputs = {}
     for name, csv_name, parquet_name in [
         ("eaglei_raw", "eaglei_outages_2014_2025.csv", "eaglei_outages/*/*.parquet"),
@@ -91,7 +87,7 @@ def load_raw(con, paths):
         local = next((p for p in paths.candidates(logical) if p.is_file()), None)
         if local:
             inputs[name] = (
-                str(local),
+                str(local).replace("'", "''"),
                 {"path": str(local), "sha256": sha256(local)},
                 True,
             )
@@ -118,7 +114,6 @@ def load_raw(con, paths):
         con.execute("BEGIN TRANSACTION")
         try:
             for name, (path, _, csv) in inputs.items():
-                path = path.replace("'", "''")
                 reader = (
                     f"read_csv('{path}', all_varchar=true)"
                     if csv
@@ -133,8 +128,8 @@ def load_raw(con, paths):
         manifest.write_text(json.dumps(expected, indent=2), encoding="utf-8")
 
 
+# Load small geography, denominator and quality references; return named DataFrames.
 def load_references(paths):
-    """Load small geography, denominator and quality references; return named DataFrames."""
     src = lambda rel: paths.resolve(rel).path
     CENSUS_CSV = src("data/01_raw/census_counties/co-est2023-alldata.csv")
     CROSSWALK = src("data/reference/nws_zone_county_versions.parquet")
@@ -204,8 +199,8 @@ def load_references(paths):
     )
 
 
+# Use modeled customer counts or estimate them from Census population.
 def build_counties(census, mcc, ct_weights, regions):
-    """Return county denominators, using MCC or the documented Census fallback."""
     # Denominator = MCC customers; if a county has no MCC value, estimate it from Census
     # population x the median customers-per-person ratio.
     counties = mcc[["fips", "mcc_customers"]].merge(
@@ -267,9 +262,14 @@ def build_counties(census, mcc, ct_weights, regions):
     return counties
 
 
+# Escape the destination for a DuckDB SQL string literal.
+def _output_path(directory, name):
+    return (Path(directory) / name).as_posix().replace("'", "''")
+
+
+# Write cleaned, deduplicated positive snapshots to a fresh staging directory.
 def clean_outages(con, output):
-    """Write cleaned, deduplicated positive snapshots to a fresh staging directory."""
-    OUT = Path(output)
+    destination = _output_path(output, "outages_15min")
     invalid_weights = con.execute("""
         SELECT region_fips FROM ct_weights GROUP BY region_fips
         HAVING region_fips IS NULL OR count(DISTINCT county_fips) <> count(*)
@@ -278,7 +278,6 @@ def clean_outages(con, output):
     """).fetchone()
     if invalid_weights:
         raise ValueError(f"Invalid Connecticut population weights for {invalid_weights[0]}")
-    # A. EAGLE-I OUTAGES (15-minute)
     # Timestamps are snapped to the nearest 15 minutes (add 7.5 min, then round down).
     con.execute(f"""
     CREATE OR REPLACE VIEW eaglei_typed AS
@@ -349,18 +348,17 @@ def clean_outages(con, output):
         FROM combined c LEFT JOIN counties d ON c.fips = d.fips
             AND d.denominator > 0 AND isfinite(d.denominator)
         WHERE c.customers_out > 0 AND year(c.ts) BETWEEN {FIRST_YEAR} AND {LAST_YEAR}
-    ) TO '{(OUT / "outages_15min").as_posix()}' (FORMAT parquet, PARTITION_BY (year))
+    ) TO '{destination}' (FORMAT parquet, PARTITION_BY (year))
     """)
     con.execute(f"""
     CREATE OR REPLACE VIEW outages_15min AS
-    SELECT * FROM read_parquet('{(OUT / "outages_15min").as_posix()}/*/*.parquet', hive_partitioning = true)
+    SELECT * FROM read_parquet('{destination}/*/*.parquet', hive_partitioning = true)
     """)
 
 
+# Aggregate positive 15-minute snapshots to hourly maxima in staging.
 def build_hourly(con, output):
-    """Aggregate positive 15-minute snapshots to hourly maxima in staging."""
-    OUT = Path(output)
-    # B. HOURLY OUTAGES -> processed/outages_hourly/
+    destination = _output_path(output, "outages_hourly")
     con.execute(f"""
     COPY (
         SELECT fips, year,
@@ -372,19 +370,18 @@ def build_hourly(con, output):
                count(*)                 AS snapshots_with_outage   -- 1 to 4
         FROM outages_15min
         GROUP BY fips, year, hour_utc
-    ) TO '{(OUT / "outages_hourly").as_posix()}' (FORMAT parquet, PARTITION_BY (year))
+    ) TO '{destination}' (FORMAT parquet, PARTITION_BY (year))
     """)
     con.execute(f"""
     CREATE OR REPLACE VIEW outages_hourly AS
-    SELECT * FROM read_parquet('{(OUT / "outages_hourly").as_posix()}/*/*.parquet', hive_partitioning = true)
+    SELECT * FROM read_parquet('{destination}/*/*.parquet', hive_partitioning = true)
     """)
 
 
+# Write daily coverage flags; missing rows are zero only under this heuristic.
 def build_observation_flags(con, output):
-    """Write daily coverage flags; missing rows are zero only under this heuristic."""
-    OUT = Path(output)
+    destination = _output_path(output, "county_observed_daily.parquet")
     q = partial(query, con)
-    # C. COUNTY OBSERVATION FLAG (daily) -> processed/county_observed_daily.parquet
     # observed = TRUE when:
     #   - the county has any EAGLE-I row (incl. zero/null) in that calendar year
     #   - EAGLE-I collected >= 90% of the day's snapshots nationally
@@ -423,10 +420,10 @@ def build_observation_flags(con, output):
         LEFT JOIN coverage cov    ON cov.state_abbr = g.state_abbr AND cov.ref_year = greatest(2018, least(2022, year(g.day)))
         LEFT JOIN dqi dq          ON dq.fema_region = g.fema_region AND dq.ref_year = greatest(2018, least(2022, year(g.day)))
         ORDER BY g.fips, g.day
-    ) TO '{(OUT / "county_observed_daily.parquet").as_posix()}' (FORMAT parquet)
+    ) TO '{destination}' (FORMAT parquet)
     """)
     con.execute(
-        f"CREATE OR REPLACE VIEW observed_daily AS SELECT * FROM read_parquet('{(OUT / 'county_observed_daily.parquet').as_posix()}')"
+        f"CREATE OR REPLACE VIEW observed_daily AS SELECT * FROM read_parquet('{destination}')"
     )
 
     observed_summary = q("""
@@ -441,10 +438,9 @@ def build_observation_flags(con, output):
     return observed_summary
 
 
+# Normalize NOAA timestamps and geography, preserving original source filters.
 def clean_storms(con, output):
-    """Normalize NOAA timestamps and geography, preserving original source filters."""
-    OUT = Path(output)
-    # D. STORM EVENTS -> processed/storm_events_clean.parquet
+    destination = _output_path(output, "storm_events_clean.parquet")
     # Kept columns are listed explicitly; everything else is dropped (printed below).
     # UTC = local standard time minus the offset in CZ_TIMEZONE (e.g. 'CST-6' -> +6 h).
     # NOAA uses its own state codes for territories; convert them to Census codes:
@@ -491,15 +487,14 @@ def clean_storms(con, output):
     WHERE year(begin_utc) BETWEEN {FIRST_YEAR} AND {LAST_YEAR}
     """)
     con.execute(
-        f"COPY storms_clean TO '{(OUT / 'storm_events_clean.parquet').as_posix()}' (FORMAT parquet)"
+        f"COPY storms_clean TO '{destination}' (FORMAT parquet)"
     )
 
 
+# Expand dated forecast zones into counties and preserve mapping diagnostics.
 def map_storm_counties(con, output):
-    """Expand dated forecast zones into counties and preserve mapping diagnostics."""
-    OUT = Path(output)
+    destination = _output_path(output, "storm_county_events.parquet")
     q = partial(query, con)
-    # E. STORM x COUNTY -> processed/storm_county_events.parquet
     # County-coded events map directly. Zone-coded events go through the crosswalk
     # version in effect on the event's (UTC) begin date.
     con.execute(f"""
@@ -536,10 +531,10 @@ def map_storm_counties(con, output):
         LEFT JOIN counties c USING (fips)
         LEFT JOIN observed_daily o ON o.fips = m.fips AND o.day = CAST(s.begin_utc AS DATE)
         ORDER BY s.begin_utc, m.fips
-    ) TO '{(OUT / "storm_county_events.parquet").as_posix()}' (FORMAT parquet)
+    ) TO '{destination}' (FORMAT parquet)
     """)
     con.execute(
-        f"CREATE OR REPLACE VIEW storm_county AS SELECT * FROM read_parquet('{(OUT / 'storm_county_events.parquet').as_posix()}')"
+        f"CREATE OR REPLACE VIEW storm_county AS SELECT * FROM read_parquet('{destination}')"
     )
 
     storm_county_summary = q("""
@@ -555,56 +550,54 @@ def map_storm_counties(con, output):
     return storm_county_summary
 
 
+# Return invariant violation counts and advisory unknown-geography counts.
 def preparation_checks(con):
-    """Return invariant violation counts and advisory unknown-geography counts."""
-    q = partial(query, con)
-    # F. OUTPUT CHECKS
-    checks = {
-        "counties: ineligible denominator": q(
+    queries = {
+        "counties: ineligible denominator": (
             "SELECT count(*) FROM counties WHERE denominator IS NULL OR denominator <= 0 OR NOT isfinite(denominator)"
-        ).iat[0, 0],
-        "outages_15min: duplicate fips+ts": q(
+        ),
+        "outages_15min: duplicate fips+ts": (
             "SELECT count(*) - count(DISTINCT (fips, ts)) FROM outages_15min"
-        ).iat[0, 0],
-        "outages_15min: rows with customers_out <= 0": q(
+        ),
+        "outages_15min: rows with customers_out <= 0": (
             "SELECT count(*) FROM outages_15min WHERE customers_out <= 0"
-        ).iat[0, 0],
-        "outages_15min: rows with pct_out > 1": q(
+        ),
+        "outages_15min: rows with pct_out > 1": (
             "SELECT count(*) FROM outages_15min WHERE pct_out > 1"
-        ).iat[0, 0],
-        "outages_15min: rows off the 15-min grid": q(
+        ),
+        "outages_15min: rows off the 15-min grid": (
             "SELECT count(*) FROM outages_15min WHERE minute(ts) % 15 <> 0 OR second(ts) <> 0"
-        ).iat[0, 0],
-        "outages_15min: fips not in county lookup": q(
+        ),
+        "outages_15min: fips not in county lookup": (
             "SELECT count(DISTINCT fips) FROM outages_15min ANTI JOIN counties USING (fips)"
-        ).iat[0, 0],
-        "outages_15min: CT planning-region codes left": q(
+        ),
+        "outages_15min: CT planning-region codes left": (
             "SELECT count(*) FROM outages_15min WHERE fips BETWEEN '09100' AND '09199'"
-        ).iat[0, 0],
-        "outages_hourly: duplicate fips+hour": q(
+        ),
+        "outages_hourly: duplicate fips+hour": (
             "SELECT count(*) - count(DISTINCT (fips, hour_utc)) FROM outages_hourly"
-        ).iat[0, 0],
-        "observed_daily: duplicate fips+day": q(
+        ),
+        "observed_daily: duplicate fips+day": (
             "SELECT count(*) - count(DISTINCT (fips, day)) FROM observed_daily"
-        ).iat[0, 0],
-        "storm_events_clean: duplicate event_id": q(
+        ),
+        "storm_events_clean: duplicate event_id": (
             "SELECT count(*) - count(DISTINCT event_id) FROM storms_clean"
-        ).iat[0, 0],
-        "storm_events_clean: end before begin": q(
+        ),
+        "storm_events_clean: end before begin": (
             "SELECT count(*) FROM storms_clean WHERE end_utc < begin_utc"
-        ).iat[0, 0],
-        "storm_county: duplicate event_id+fips": q(
+        ),
+        "storm_county: duplicate event_id+fips": (
             "SELECT count(*) - count(DISTINCT (event_id, fips)) FROM storm_county"
-        ).iat[0, 0],
-        "storm_county: fips not in county lookup": q(
+        ),
+        "storm_county: fips not in county lookup": (
             "SELECT count(DISTINCT fips) FROM storm_county WHERE NOT fips_known"
-        ).iat[0, 0],
+        ),
     }
-    return checks
+    return {label: con.execute(sql).fetchone()[0] for label, sql in queries.items()}
 
 
+# Build a complete interim generation; reject invalid outputs before replacing old data.
 def prepare(paths=None, *, export_dir=None, memory_limit="16GB"):
-    """Build a complete interim generation; reject invalid outputs before replacing old data."""
     paths = paths or ProjectPaths()
     with connection(paths, cached=True, memory_limit=memory_limit) as con:
         load_raw(con, paths)
@@ -641,6 +634,7 @@ def prepare(paths=None, *, export_dir=None, memory_limit="16GB"):
     return tables
 
 
+# Prepare the interim tables and print the validation counts.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare"])

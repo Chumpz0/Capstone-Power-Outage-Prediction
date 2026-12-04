@@ -37,15 +37,15 @@ class SavedBundle:
     bootstrap: object
 
 
+# Keep SDK logs with other ignored caches rather than adding a root folder.
 def tracking_directory():
-    """Keep SDK logs with other ignored caches rather than adding a root folder."""
     directory = ROOT / ".cache/wandb"
     directory.mkdir(parents=True, exist_ok=True)
     return str(directory)
 
 
+# Read and preflight every run before allowing the first upload; no network I/O.
 def prepare_saved_runs(directory):
-    """Read and preflight every run before allowing the first upload; no network I/O."""
     import pandas as pd
 
     directory = Path(directory).resolve()
@@ -146,8 +146,8 @@ def prepare_saved_runs(directory):
     )
 
 
+# Attach only aggregate evidence and the matching model/config/metrics files.
 def log_saved_evidence(run, prepared, bundle):
-    """Attach only aggregate evidence and the matching model/config/metrics files."""
     import wandb
     import matplotlib.pyplot as plt
     from .plots import calibration_plot
@@ -195,8 +195,8 @@ def log_saved_evidence(run, prepared, bundle):
     run.log_artifact(artifact)
 
 
+# Upload one preflighted model, close failures, and verify the remote summary.
 def upload_one(prepared, bundle):
-    """Upload one preflighted model, close failures, and verify the remote summary."""
     import wandb
 
     print(
@@ -240,12 +240,8 @@ def upload_one(prepared, bundle):
     }
 
 
+# Upload preflighted runs with stable IDs and record each verified URL immediately.
 def upload_saved_runs(directory):
-    """Upload preflighted runs with stable IDs and preserve original training provenance.
-
-    No fitting or dataset loading occurs. Each verified URL is saved immediately
-    so interrupted multi-model uploads can be retried without duplicate runs.
-    """
     bundle = prepare_saved_runs(directory)
     results = []
     for prepared in bundle.runs:
@@ -256,6 +252,7 @@ def upload_saved_runs(directory):
     return results
 
 
+# Evaluate predictions and log aggregate metrics, tables and charts to W&B.
 def log_run(
     name,
     job_type,
@@ -269,12 +266,10 @@ def log_run(
     *,
     bootstrap=False,
 ):
-    """Evaluate predictions, then log metrics, tables and charts to W&B as one run. Returns (metrics, tables, url).
-    extra_tables = optional {name: DataFrame} of model-specific tables (e.g. threshold comparison) to log alongside."""
     import wandb
     import matplotlib.pyplot as plt
     import numpy as np
-    from .config import WANDB_ENTITY, WANDB_PROJECT, data_version, git_commit
+    from .config import data_version, git_commit
     from .evaluation import evaluate
     from .plots import calibration_plot, pr_curve_plot
 
@@ -325,8 +320,8 @@ def log_run(
     return metrics, tables, url
 
 
+# Upload completed local runs on explicit command invocation.
 def main():
-    """Upload completed local runs only on explicit command invocation."""
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)

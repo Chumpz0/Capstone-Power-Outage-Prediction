@@ -44,37 +44,33 @@ LIMITATIONS = [
 ]
 
 
+# Write portable JSON, rejecting NaN rather than silently publishing invalid metrics.
 def write_json(path, value):
-    """Write portable JSON, rejecting NaN rather than silently publishing invalid metrics."""
     Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
+# Record UTC execution timestamps independently of the host's local timezone.
 def timestamp():
-    """Record UTC execution timestamps independently of the host's local timezone."""
     return datetime.now(timezone.utc).isoformat()
 
 
+# Calculate average precision, Brier score and top-decile recall for calibration selection.
 def ranking_metrics(y, p):
-    """Small selection contract shared by the pre-test calibration comparison."""
     y, p = np.asarray(y), np.asarray(p)
     return {"pr_auc": float(average_precision_score(y, p)),
             "brier": float(brier_score_loss(y, p)),
             "recall_top10": float(recall_at_top(y, p))}
 
 
+# Require strictly better Brier and no ranking/recall loss beyond numeric tolerance.
 def prefer_calibrated(raw, calibrated):
-    """Require strictly better Brier and no ranking/recall loss beyond numeric tolerance."""
     return bool(calibrated["brier"] < raw["brier"]
                 and calibrated["pr_auc"] >= raw["pr_auc"] - TOLERANCE
                 and calibrated["recall_top10"] >= raw["recall_top10"] - TOLERANCE)
 
 
+# Fit on January-June, purge shared episodes, and compare raw and sigmoid scores on July-December.
 def choose_calibration(model, validation, features):
-    """Fit sigmoid on Jan-Jun only, purge shared episodes, compare on Jul-Dec only.
-
-    The returned selected estimator is never refit on the comparison period.
-    Infeasible/invalid calibration retains the unchanged raw predictor with a reason.
-    """
     validate_frame(validation, "validation", features)
     times = pd.to_datetime(validation.t0, utc=True, errors="raise")
     end = last_label_hour(validation)
@@ -114,16 +110,16 @@ def choose_calibration(model, validation, features):
     return (calibrated if decision["selected"] == "sigmoid" else model), decision, tables
 
 
+# Freeze only training-derived family rates and prevalence, never evaluation outcomes.
 def reference_parameters(train):
-    """Freeze only training-derived family rates and prevalence, never evaluation outcomes."""
     return {"positive_rate": float(train.target.mean()),
             "family_rates": {k: float(v) if pd.notna(v) else None
                              for k, v in family_rates(train).items()},
             "history": "released 2017-2023-derived hist_outage_rate"}
 
 
+# Reproduce family_x_history from frozen rates and the released training-only history.
 def reference_predict(frame, parameters):
-    """Reproduce family_x_history from frozen rates and the released training-only history."""
     present = np.column_stack([
         np.where(frame[f"n_{family}"] > 0,
                  parameters["family_rates"][family] if parameters["family_rates"][family] is not None else np.nan,
@@ -136,8 +132,8 @@ def reference_predict(frame, parameters):
                                                / parameters["positive_rate"], 0, 1), "reference")
 
 
+# Check unlabeled test inputs without requiring or resolving any test outcomes.
 def validate_test_features(frame, development, expected_rows):
-    """Check unlabeled test inputs without requiring or resolving any test outcomes."""
     if any(c == "target" or c.startswith("retro_") for c in frame):
         raise ValueError("Test features must not contain outcomes")
     if len(frame) != expected_rows:
@@ -151,8 +147,8 @@ def validate_test_features(frame, development, expected_rows):
     validate_features(frame, FEATURES, "test")
 
 
+# Compare fixed 2024 predictions on a stricter subset; never alter released labels.
 def coverage_sensitivity(validation, probabilities, observations):
-    """Compare fixed 2024 predictions on a stricter subset; never alter released labels."""
     if observations.duplicated(["fips", "day"]).any():
         raise ValueError("Coverage observations have duplicate county/day keys")
     daily = observations.assign(day=pd.to_datetime(observations.day, utc=True).dt.normalize())
@@ -195,9 +191,9 @@ def coverage_observations(paths, validation):
     return observations.assign(rows_non_null=observations.rows_any - observations.null_readings)
 
 
+# Verify a saved run, select calibration, and publish label-free test predictions.
 def freeze(run_dir, output_dir, paths=None, *, expected_rows=32098, n_boot=N_BOOT,
            observations=None):
-    """Verify a saved run, select calibration, and publish label-free test predictions."""
     paths, run_dir, output_dir = replace(paths or ProjectPaths(), offline=True), Path(run_dir), Path(output_dir)
     if output_dir.exists():
         raise FileExistsError(output_dir)
@@ -304,15 +300,15 @@ def freeze(run_dir, output_dir, paths=None, *, expected_rows=32098, n_boot=N_BOO
     return manifest
 
 
+# Reject artifact or scoring-source drift before any holdout label access.
 def verify_bundle(directory):
-    """Reject artifact or scoring-source drift before any holdout label access."""
-    directory = Path(directory)
+    directory = Path(directory).resolve()
     if sha256(directory / "manifest.json") != (directory / "manifest.sha256").read_text().strip():
         raise ValueError("Frozen manifest hash mismatch")
     manifest = json.loads((directory / "manifest.json").read_text())
     for relative, expected in manifest["artifacts"].items():
         file = (directory / relative).resolve()
-        if not file.is_relative_to(directory.resolve()) or sha256(file) != expected:
+        if not file.is_relative_to(directory) or sha256(file) != expected:
             raise ValueError(f"Frozen artifact hash mismatch: {relative}")
     current = {p.name: sha256(p) for p in (ROOT / "outage_prediction").glob("*.py")}
     frozen = {Path(k).name: v for k, v in manifest["artifacts"].items() if k.startswith("source/")}
@@ -321,8 +317,8 @@ def verify_bundle(directory):
     return manifest
 
 
+# Join exact key sets one-to-one in feature order, never silently discarding rows.
 def align_labels(features, predictions, labels):
-    """Join exact key sets one-to-one in feature order, never silently discarding rows."""
     expected = pd.MultiIndex.from_frame(features[KEYS])
     aligned = []
     for name, frame in [("predictions", predictions), ("labels", labels)]:
@@ -344,8 +340,8 @@ def align_labels(features, predictions, labels):
     return labeled, pred
 
 
+# Score frozen keyed predictions once labels are explicitly unsealed; never fit.
 def score(frozen_dir, output_dir, paths=None, *, allow_holdout=False):
-    """Score frozen keyed predictions once labels are explicitly unsealed; never fit."""
     if not allow_holdout:
         raise ValueError("Final scoring requires explicit --allow-holdout")
     frozen_dir, output_dir = Path(frozen_dir), Path(output_dir)
@@ -411,8 +407,8 @@ def score(frozen_dir, output_dir, paths=None, *, allow_holdout=False):
     return metrics
 
 
+# Return Windows working set/peak working set, or Linux current RSS/peak RSS.
 def process_memory():
-    """Return Windows working set/peak working set, or Linux current RSS/peak RSS."""
     if platform.system() == "Windows":
         import ctypes
         from ctypes import wintypes
@@ -438,8 +434,8 @@ def process_memory():
     return {"rss_bytes": current, "peak_rss_bytes": int(peak * 1024)}
 
 
+# Measure 30 warm predictions in a dedicated CLI process, without label access.
 def benchmark(frozen_dir, output_dir, paths=None):
-    """Measure 30 warm predictions in a dedicated CLI process, without label access."""
     frozen_dir, output_dir = Path(frozen_dir), Path(output_dir)
     if output_dir.exists():
         raise FileExistsError(output_dir)
@@ -477,6 +473,7 @@ def benchmark(frozen_dir, output_dir, paths=None):
     return result
 
 
+# Run the requested freeze, benchmark or scoring step.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)

@@ -44,13 +44,10 @@ WANDB_ENTITY = "leslie-ortega-us-georgia-state-university"
 WANDB_PROJECT = "CAPSTONE MODEL"
 
 
+# Stream the file into a SHA-256 digest.
 def sha256(path):
-    """Hash in bounded memory; only explicit final scoring may hash holdout labels."""
-    digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _sealed_path(path):
@@ -62,8 +59,8 @@ def _sealed_path(path):
     )
 
 
+# Read the current commit for run provenance.
 def git_commit():
-    """Return the current commit without treating uncommitted changes as committed."""
     try:
         return subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -80,8 +77,8 @@ class DataSource:
     logical_path: str
     revision: str | None = None
 
+    # Record a local file hash or the pinned remote revision.
     def metadata(self):
-        """Describe the actual source, hashing local non-holdout files only."""
         result = {"path": self.path, "logical_path": self.logical_path}
         if _sealed_path(self.logical_path) or (
             not self.revision and _sealed_path(Path(self.path).resolve())
@@ -102,46 +99,49 @@ class ProjectPaths:
     revision: str = HF_REVISION
     offline: bool = False
 
+    # Directory for cleaned outage and storm tables.
     @property
     def interim(self):
         return self.root / "data/interim"
 
+    # Directory for the released modeling tables.
     @property
     def processed(self):
         return self.root / "data/processed"
 
+    # Directory for saved model runs.
     @property
     def models(self):
         return self.root / "models"
 
+    # Directory for local build caches.
     @property
     def cache(self):
         return self.root / ".cache"
 
+    # Return new and legacy locations without touching file contents.
     def candidates(self, logical):
-        """Return new and legacy locations without touching file contents."""
         logical = str(logical).replace("\\", "/")
         rel = Path(logical)
         if PureWindowsPath(logical).anchor or ".." in rel.parts or any(c in logical for c in "*?[]:"):
             raise ValueError("Expected a project-relative logical data path")
-        if logical.startswith("processed/model_table/"):
-            new = "data/processed/" + logical.removeprefix("processed/model_table/")
-        elif logical.startswith("processed/"):
-            new = "data/interim/" + logical.removeprefix("processed/")
-        elif logical.startswith("data/01_raw/"):
-            new = "data/raw/" + logical.removeprefix("data/01_raw/")
-        elif logical.startswith("data/02_combined/"):
-            new = "data/raw/combined/" + logical.removeprefix("data/02_combined/")
-        elif logical.startswith("data/reference/"):
-            new = "data/external/" + logical.removeprefix("data/reference/")
-        elif logical.startswith("holdout/"):
-            new = "data/" + logical
-        else:
-            new = logical
-        return self.root / new, self.root / logical
+        legacy = self.root / logical
+        # Match the specific model-table prefix before the broader processed prefix.
+        for prefix, directory in (
+            ("processed/model_table/", "data/processed/"),
+            ("processed/", "data/interim/"),
+            ("data/01_raw/", "data/raw/"),
+            ("data/02_combined/", "data/raw/combined/"),
+            ("data/reference/", "data/external/"),
+            ("holdout/", "data/holdout/"),
+        ):
+            if logical.startswith(prefix):
+                suffix = logical[len(prefix):]
+                return self.root / (directory + suffix), legacy
+        return legacy, legacy
 
+    # Prefer local data, then use the pinned remote revision when online.
     def resolve(self, logical, *, allow_holdout=False):
-        """Resolve without remote I/O. Reader errors never trigger an unpinned fallback."""
         logical = str(logical).replace("\\", "/")
         if _sealed_path(logical) and not allow_holdout:
             raise ValueError("Test labels are sealed until final evaluation")
@@ -174,8 +174,8 @@ class ProjectPaths:
         )
 
 
+# Describe resolved sources without attributing a historical revision to local files.
 def data_version(paths):
-    """Describe resolved sources without attributing a historical revision to local files."""
     sources = []
     for item in paths:
         source = (
@@ -185,21 +185,16 @@ def data_version(paths):
     return {"sources": sources}
 
 
+# Reject failed required invariants; diagnostic tables must be kept separate.
 def require_checks(checks, *, name="dataset"):
-    """Reject failed required invariants; diagnostic tables must be kept separate."""
     failed = [label for label, passed in checks.items() if not bool(passed)]
     if failed:
         raise ValueError(f"{name}: failed checks: {', '.join(failed)}")
 
 
+# Publish the completed stage and retain the previous directory for recovery.
 @contextmanager
 def staged_directory(destination):
-    """Publish a validated directory with rollback, retaining the previous generation.
-
-    Write and validate inside this context. A raised exception leaves the current
-    destination intact. The fixed previous directory also supports crash recovery.
-    No recursive operation is allowed outside the destination's checked parent.
-    """
     destination = Path(destination).resolve()
     parent = destination.parent
     parent.mkdir(parents=True, exist_ok=True)
@@ -229,8 +224,8 @@ def staged_directory(destination):
             shutil.rmtree(stage)
 
 
+# Retry transient Windows scanner locks, without hiding persistent publication failures.
 def rename_directory(source, destination):
-    """Retry transient Windows scanner locks, without hiding persistent publication failures."""
     for attempt in range(6):
         try:
             return source.rename(destination)
@@ -240,8 +235,8 @@ def rename_directory(source, destination):
             time.sleep(0.1 * 2**attempt)
 
 
+# Export analysis only when a caller supplies a destination; otherwise do nothing.
 def export_results(tables, figures=(), directory=None):
-    """Export analysis only when a caller supplies a destination; otherwise do nothing."""
     if directory is None:
         return
     directory = Path(directory)

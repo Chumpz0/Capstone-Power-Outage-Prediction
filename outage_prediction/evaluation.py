@@ -18,8 +18,8 @@ from .config import (
 )
 
 
+# Fail closed on wrong years, malformed labels, or unusable features.
 def validate_frame(frame, name, features=None):
-    """Fail closed on wrong years, malformed labels, or unusable features."""
     features = FEATURES if features is None else features
     required = features + ["year", "target", "fips", "episode_id"]
     missing = sorted(set(required) - set(frame.columns))
@@ -46,8 +46,8 @@ def validate_frame(frame, name, features=None):
     validate_features(frame, features, name)
 
 
+# Validate numeric model inputs independently of labels, including unlabeled test rows.
 def validate_features(frame, features, name="features"):
-    """Validate numeric model inputs independently of labels, including unlabeled test rows."""
     missing = sorted(set(features) - set(frame.columns))
     if missing:
         raise ValueError(f"{name}: missing columns {missing}")
@@ -59,8 +59,8 @@ def validate_features(frame, features, name="features"):
             raise ValueError(f"{name}: {feature} is infinite or entirely missing")
 
 
+# Reject misaligned Series, wrong lengths, and nonfinite/out-of-range scores.
 def validate_probabilities(frame, predictions, name="predictions"):
-    """Reject misaligned Series, wrong lengths, and nonfinite/out-of-range scores."""
     if isinstance(predictions, pd.Series) and not predictions.index.equals(frame.index):
         raise ValueError(f"{name}: prediction index does not match input rows")
     values = np.asarray(predictions, dtype=float)
@@ -71,13 +71,13 @@ def validate_probabilities(frame, predictions, name="predictions"):
     return values
 
 
+# Training outage rate for each storm family (rows where the family is present).
 def family_rates(train):
-    """Training outage rate for each storm family (rows where the family is present)."""
     return {f: train.loc[train[f"n_{f}"] > 0, "target"].mean() for f in FAMILIES}
 
 
+# Storm family rate: the highest training rate among the families present in the episode.
 def family_rule(train, frame):
-    """Storm family rate: the highest training rate among the families present in the episode."""
     rates = family_rates(train)
     present = np.column_stack(
         [np.where(frame[f"n_{f}"] > 0, rates[f], np.nan) for f in FAMILIES]
@@ -89,8 +89,8 @@ def family_rule(train, frame):
     return np.nanmax(present, axis=1)
 
 
+# Compute constant, storm-family, county-history and combined benchmark probabilities.
 def naive_rules(train, frame):
-    """The four no-ML rules in docs/evaluation.md, as probabilities for `frame`."""
     base = train["target"].mean()
     if not 0 < base < 1:
         raise ValueError("Reference training labels must contain both classes")
@@ -104,21 +104,24 @@ def naive_rules(train, frame):
     }
 
 
+# Select the highest-risk rows, preserving input order for tied scores.
+def _top_rows(p, size, share):
+    count = int(np.ceil(share * size))
+    return np.argsort(-p, kind="stable")[:count]
+
+
+# Share of all positives caught when flagging the top `share` of rows by predicted risk.
 def recall_at_top(y, p, share=TOP_SHARE):
-    """Share of all positives caught when flagging the top `share` of rows by predicted risk."""
-    k = int(np.ceil(share * len(y)))
-    top = np.argsort(-p, kind="stable")[:k]
-    return y[top].sum() / y.sum()
+    return y[_top_rows(p, len(y), share)].sum() / y.sum()
 
 
+# Positive fraction among the highest-risk rows, retaining input order for ties.
 def precision_at_top(y, p, share=TOP_SHARE):
-    """Positive fraction among the highest-risk rows, retaining input order for ties."""
-    k = int(np.ceil(share * len(y)))
-    return y[np.argsort(-p, kind="stable")[:k]].mean()
+    return y[_top_rows(p, len(y), share)].mean()
 
 
+# 95% CI of PR-AUC(model) - PR-AUC(benchmark), resampling whole storm episodes.
 def bootstrap_gain(y, p, p_ref, episodes, n_boot=N_BOOT, seed=SEED):
-    """95% CI of PR-AUC(model) - PR-AUC(benchmark), resampling whole storm episodes."""
     if n_boot < 1 or pd.isna(episodes).any():
         raise ValueError(
             "Bootstrap requires positive resample count and nonmissing episode IDs"
@@ -140,8 +143,8 @@ def bootstrap_gain(y, p, p_ref, episodes, n_boot=N_BOOT, seed=SEED):
     return np.percentile(gains, [2.5, 97.5])
 
 
+# Mean prediction vs observed rate in each predicted-probability decile (in points).
 def calibration_deciles(y, p):
-    """Mean prediction vs observed rate in each predicted-probability decile (in points)."""
     d = pd.DataFrame({"y": y, "p": p})
     d["decile"] = pd.qcut(d["p"].rank(method="first"), 10, labels=False) + 1
     t = (
@@ -153,8 +156,8 @@ def calibration_deciles(y, p):
     return t
 
 
+# PR-AUC of the model and of the benchmark within each group (dict name -> boolean mask).
 def group_pr_auc(y, p, p_ref, groups):
-    """PR-AUC of the model and of the benchmark within each group (dict name -> boolean mask)."""
     out = []
     for name, mask in groups.items():
         if y[mask].sum() == 0 or y[mask].sum() == mask.sum():
@@ -186,16 +189,9 @@ def group_pr_auc(y, p, p_ref, groups):
     )
 
 
+# Return (scalar metrics, diagnostic DataFrames) for labeled, keyed rows.
 def evaluate(frame, p, train, p_ref=None, *, bootstrap=False, n_boot=N_BOOT,
              seed=SEED, split="validation"):
-    """Return (scalar metrics, diagnostic DataFrames) for labeled, keyed rows.
-
-    Predictions are positional arrays or Series with exactly matching indexes.
-    Both target classes, finite [0,1] probabilities and evaluation columns are
-    required. The reference is training-derived; bootstrap is always explicit.
-    Tied top-risk scores retain input row order. Brier skill is normalized by
-    evaluation prevalence, as described in docs/evaluation.md.
-    """
     if split not in {"validation", "test"}:
         raise ValueError("Evaluation split must be validation or test")
     validate_frame(train, "train", [])

@@ -8,16 +8,15 @@ import time
 import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score, brier_score_loss
-from sklearn.model_selection import ParameterSampler
 
 from .config import FEATURES, ProjectPaths, SEED
 from .evaluation import validate_frame, validate_probabilities
 from .features import development_frames, last_label_hour, rebuild_history
-from .train import build_model, fit_model, load_model_data, save_run
+from .train import boosting_candidates, build_model, fit_model, load_model_data, save_run
 
 
+# Expanding training windows, purging episodes that appear in the held-out year.
 def year_folds(frame, n_splits):
-    """Expanding training windows, purging episodes that appear in the held-out year."""
     years = sorted(int(y) for y in frame.year.unique())
     if isinstance(n_splits, bool) or not isinstance(n_splits, int) or n_splits < 1:
         raise ValueError("Fold count must be a positive integer")
@@ -35,12 +34,14 @@ def year_folds(frame, n_splits):
     return folds
 
 
+# Fit one boosting candidate and return its held-out probabilities.
 def _predict(train, held, parameters):
     model = build_model(**parameters)
     model.fit(train[FEATURES], train.target)
     return validate_probabilities(held, model.predict_proba(held[FEATURES])[:, 1])
 
 
+# Select the candidate with the highest mean AP across the inner years.
 def _search(frame, candidates, inner_folds, stage, progress):
     # Rebuild only once per fold, independently of candidate parameters.
     folds = [rebuild_history(train, held) for train, held, _ in year_folds(frame, inner_folds)]
@@ -72,29 +73,15 @@ def _search(frame, candidates, inner_folds, stage, progress):
     return best_parameters, best_score, rows
 
 
+# Estimate selection performance on outer years, then tune all training data.
 def nested_cv(train, validation, *, n_trials=12, outer_folds=3, inner_folds=3,
               sources=(), bootstrap=False, progress=None, smoke_test=False):
-    """Estimate selection performance on outer years, then tune all training data.
-
-    2024 never participates in candidate selection. Outer scores describe the
-    selection procedure, rather than a single model fit on all training years.
-    """
     validate_frame(train, "train")
     validate_frame(validation, "validation")
     if set(train.episode_id) & set(validation.episode_id):
         raise ValueError("Training and validation share storm episodes")
     train, validation = development_frames(train, validation)
-    if isinstance(n_trials, bool) or not isinstance(n_trials, int) or n_trials < 1:
-        raise ValueError("n_trials must be a positive integer")
-    space = {
-        "n_estimators": [2, 5] if smoke_test else [50, 100, 200, 300],
-        "learning_rate": [0.03, 0.1] if smoke_test else [0.01, 0.03, 0.1, 0.2],
-        "max_depth": [1, 2] if smoke_test else [1, 2, 3],
-    }
-    candidates = list(ParameterSampler(
-        space, n_iter=min(n_trials, int(np.prod([len(v) for v in space.values()]))),
-        random_state=SEED,
-    ))
+    space, candidates = boosting_candidates(n_trials, smoke_test)
     outer = year_folds(train, outer_folds)
     # Check feasibility before starting a potentially long run.
     for fold_train, _, _ in outer:
@@ -163,6 +150,7 @@ def nested_cv(train, validation, *, n_trials=12, outer_folds=3, inner_folds=3,
     return result, final_train, final_validation
 
 
+# Run nested model selection and save fold results and predictions.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true")
@@ -178,6 +166,7 @@ def main():
         parser.error("Trial and fold counts must be positive")
     train, validation, sources = load_model_data(ProjectPaths(offline=args.offline))
 
+    # Print each cross-validation progress event as JSON.
     def report(event):
         print(json.dumps(event), flush=True)
 

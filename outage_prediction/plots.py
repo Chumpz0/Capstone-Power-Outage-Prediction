@@ -2,6 +2,8 @@
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
 from sklearn.metrics import average_precision_score, precision_recall_curve
 from .config import WINDOW_HOURS
 
@@ -11,8 +13,8 @@ BLUE, ORANGE, GRAY, SURFACE = "#2a78d6", "#eb6834", "#a3a29c", "#fcfcfb"
 INK, INK_2 = "#0b0b0b", "#52514e"
 
 
+# Apply the shared notebook/report style explicitly, never on import.
 def set_style():
-    """Apply the shared notebook/report style explicitly, never on import."""
     plt.rcParams.update(
         {
             "figure.facecolor": SURFACE,
@@ -38,8 +40,8 @@ def set_style():
     )
 
 
+# Plot mean_pred versus observed fractions from a calibration-decile table.
 def calibration_plot(deciles, title):
-    """Plot mean_pred versus observed fractions from a calibration-decile table."""
     fig, ax = plt.subplots(figsize=(5, 5), facecolor=SURFACE)
     ax.set_facecolor(SURFACE)
     lim = max(deciles["mean_pred"].max(), deciles["observed"].max()) * 1.05
@@ -63,8 +65,8 @@ def calibration_plot(deciles, title):
     return fig
 
 
+# Plot precision/recall and average precision for model and optional benchmark scores.
 def pr_curve_plot(y, p, p_ref, title):
-    """Plot precision/recall and average precision for model and optional benchmark scores."""
     fig, ax = plt.subplots(figsize=(5, 5), facecolor=SURFACE)
     ax.set_facecolor(SURFACE)
     for pred, color, label in [(p_ref, GRAY, "benchmark"), (p, BLUE, "model")]:
@@ -83,12 +85,9 @@ def pr_curve_plot(y, p, p_ref, title):
     return fig
 
 
-import pandas as pd
-from matplotlib.colors import LinearSegmentedColormap
 
-
+# Rank states by the number of county-days with significant outages.
 def outage_state_counts(state_days):
-    """Build the corresponding training-only event-level EDA figure."""
     top = state_days.head(20).iloc[::-1]
     fig, ax = plt.subplots(figsize=(8, 6))
     ax.barh(top["state"], top["sig_outage_days"] / 1000, color=BLUE, height=0.7)
@@ -100,18 +99,19 @@ def outage_state_counts(state_days):
     return fig
 
 
+# Rank states by outage days per county-year and annotate territory rates.
 def outage_state_rates(state_days):
-    """Build the corresponding training-only event-level EDA figure."""
     # Counts favour states with many counties; this rate removes that effect.
     # Territories (PR, VI, GU, AS) have chronic grid outages that dwarf every state,
     # so they are listed in a note instead of plotted.
     TERRITORIES = ["PR", "VI", "GU", "AS", "MP"]
-    terr = state_days[state_days["state"].isin(TERRITORIES)]
+    is_territory = state_days["state"].isin(TERRITORIES)
+    terr = state_days[is_territory]
     terr_note = ", ".join(
         f"{s} {v:.0f}" for s, v in zip(terr["state"], terr["sig_days_per_county_year"])
     )
     top = (
-        state_days[~state_days["state"].isin(TERRITORIES)]
+        state_days[~is_territory]
         .sort_values("sig_days_per_county_year", ascending=False)
         .head(20)
         .iloc[::-1]
@@ -136,8 +136,8 @@ def outage_state_rates(state_days):
     return fig
 
 
+# Show which storm types account for the most outage-linked reports.
 def storm_type_counts(by_type):
-    """Build the corresponding training-only event-level EDA figure."""
     top = by_type.head(15).iloc[::-1]
     fig, ax = plt.subplots(figsize=(8, 6))
     ax.barh(top.index, top["outages"] / 1000, color=BLUE, height=0.7)
@@ -149,8 +149,8 @@ def storm_type_counts(by_type):
     return fig
 
 
+# Compare post-storm and prior-week outage rates for common storm types.
 def storm_type_rates(by_type):
-    """Build the corresponding training-only event-level EDA figure."""
     # Only storm types with at least 500 storm-county rows, so rates are stable.
     rate = by_type[by_type["rows"] >= 500].sort_values("outage_rate").tail(15)
     y = np.arange(len(rate))
@@ -179,8 +179,8 @@ def storm_type_rates(by_type):
     return fig
 
 
+# Plot observed outage frequency by reported wind speed.
 def wind_probability(wind_rate):
-    """Build the corresponding training-only event-level EDA figure."""
     fig, ax = plt.subplots(figsize=(8, 4))
     ax.bar(
         wind_rate.index.astype(str),
@@ -206,8 +206,8 @@ def wind_probability(wind_rate):
     return fig
 
 
+# Compare storm and prior-week peak outage shares across thresholds.
 def severity_exceedance(peaks):
-    """Build the corresponding training-only event-level EDA figure."""
     # For each threshold X: share of storm-county rows whose 24 h peak reached X% out.
     # This shows how the target threshold choice changes the positive rate.
     thresholds = np.logspace(-3, np.log10(0.5), 60)
@@ -258,8 +258,8 @@ def severity_exceedance(peaks):
     return fig
 
 
+# Show when outages reach their peak within the label window.
 def peak_timing(peaks):
-    """Build the corresponding training-only event-level EDA figure."""
     # Rows that reached >= 1% within 48 h; the hour (0-47) of their worst reading.
     hit = peaks[peaks["peak_48h"] >= SIG_PCT]
     fig, ax = plt.subplots(figsize=(8, 4))
@@ -281,8 +281,8 @@ def peak_timing(peaks):
     return fig
 
 
+# Plot the seasonal pattern in significant county outage days.
 def outage_seasonality(monthly):
-    """Build the corresponding training-only event-level EDA figure."""
     month_names = [
         "Jan",
         "Feb",
@@ -306,8 +306,8 @@ def outage_seasonality(monthly):
     return fig
 
 
+# Return event-level figures without writing files or closing caller-owned figures.
 def event_figures(tables):
-    """Return event-level figures without writing files or closing caller-owned figures."""
     return {
         "01_outage_days_by_state": outage_state_counts(tables["state_days"]),
         "02_outage_rate_by_state": outage_state_rates(tables["state_days"]),
@@ -320,8 +320,8 @@ def event_figures(tables):
     }
 
 
+# Plot split-year prevalence and training-only monthly/regional target profiles.
 def target_profiles(train, by_year):
-    """Plot split-year prevalence and training-only monthly/regional target profiles."""
     BASE = train.target.mean()
     fig, axes = plt.subplots(1, 3, figsize=(15, 4))
     ax = axes[0]
@@ -357,8 +357,8 @@ def target_profiles(train, by_year):
     return fig
 
 
+# Plot the training outcome distribution with the fixed 5% label threshold.
 def peak_distribution(train):
-    """Plot the training outcome distribution with the fixed 5% label threshold."""
     peak = train["retro_peak_24h"]
     fig, ax = plt.subplots(figsize=(8, 4))
     ax.hist(np.log10(peak[peak > 0]), bins=60, color=BLUE)
@@ -378,8 +378,8 @@ def peak_distribution(train):
     return fig
 
 
+# Plot descriptive one-feature training associations.
 def univariate_signal(signal):
-    """Plot descriptive one-feature training associations."""
     fig, ax = plt.subplots(figsize=(8, 9))
     s = signal.iloc[::-1]
     ax.barh(
@@ -409,8 +409,8 @@ def univariate_signal(signal):
     return fig
 
 
+# Plot training family, mapping and pre-storm condition profiles.
 def storm_profiles(fam, loc, pre_t, base):
-    """Plot training family, mapping and pre-storm condition profiles."""
     BASE = base
     fig, axes = plt.subplots(
         1, 3, figsize=(16, 4.5), gridspec_kw={"width_ratios": [1.4, 1, 1]}
@@ -450,8 +450,8 @@ def storm_profiles(fam, loc, pre_t, base):
     return fig
 
 
+# Plot the prepared training Spearman correlation matrix.
 def feature_correlations(corr):
-    """Plot the prepared training Spearman correlation matrix."""
     FEATURES = list(corr.columns)
     cmap = LinearSegmentedColormap.from_list("div", [ORANGE, "#fcfcfb", BLUE])
     fig, ax = plt.subplots(figsize=(12, 10))
@@ -464,8 +464,8 @@ def feature_correlations(corr):
     return fig
 
 
+# Plot observed feature-distribution drift; unavailable comparisons stay missing.
 def drift_comparison(drift):
-    """Plot observed feature-distribution drift; unavailable comparisons stay missing."""
     top = drift[~drift["feature"].eq("max_hurricane_cat")].head(12).iloc[::-1]
     XMAX = 0.5
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -508,8 +508,8 @@ def drift_comparison(drift):
     return fig
 
 
+# Plot selected split-feature distributions; no test outcomes are required.
 def split_distributions(train, val, test):
-    """Plot selected split-feature distributions; no test outcomes are required."""
     from .analysis import as_num
 
     DIST = [
@@ -553,8 +553,8 @@ def split_distributions(train, val, test):
     return fig
 
 
+# Plot prepared training outage rates with their bin sizes and missing-value reference.
 def feature_bin_profiles(train, curves):
-    """Plot prepared training outage rates with their bin sizes and missing-value reference."""
     from .analysis import CURVES
 
     fig, axes = plt.subplots(4, 4, figsize=(16, 13))
@@ -577,8 +577,8 @@ def feature_bin_profiles(train, curves):
     return fig
 
 
+# Return the eight ML-dataset EDA figures; caller chooses inline display/export.
 def model_figures(train, validation, test, tables):
-    """Return the eight ML-dataset EDA figures; caller chooses inline display/export."""
     return {
         "01_target_by_year_month_region": target_profiles(
             train, tables["rows_by_year"]
