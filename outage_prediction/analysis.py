@@ -649,7 +649,12 @@ def psi(ref, new, bins=10):
         q = new.value_counts(normalize=True).reindex(cats, fill_value=0)
     else:
         edges = np.unique(np.quantile(ref, np.linspace(0, 1, bins + 1)))
-        edges[0], edges[-1] = -np.inf, np.inf
+        if len(edges) == 2:
+            # A point mass can occupy every inner quantile. Keep it in its own bin.
+            mode = ref.mode().iloc[0]
+            edges = [-np.inf, mode, np.nextafter(float(mode), np.inf), np.inf]
+        else:
+            edges[0], edges[-1] = -np.inf, np.inf
         p = pd.Series(np.histogram(ref, edges)[0] / len(ref))
         q = pd.Series(np.histogram(new, edges)[0] / len(new))
     p, q = p.clip(lower=1e-4), q.clip(lower=1e-4)

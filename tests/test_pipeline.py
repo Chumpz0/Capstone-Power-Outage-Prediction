@@ -20,6 +20,7 @@ from outage_prediction.features import (
     build_table,
     add_history,
     validate_table,
+    select_observed_episodes,
     assemble_table,
 )
 from outage_prediction.analysis import psi, feature_drift, audit_raw
@@ -125,6 +126,22 @@ def raw_fixture(root):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_eligibility_requires_a_denominator_and_a_complete_split_window(self):
+        with connection() as con:
+            con.execute("""
+                CREATE TABLE ep AS SELECT fips, hr AS start_hr, year(hr) AS year FROM (VALUES
+                  ('13001', TIMESTAMP '2023-12-31 00:00:00'), ('13001', TIMESTAMP '2023-12-31 01:00:00'),
+                  ('13001', TIMESTAMP '2024-12-31 01:00:00'), ('13003', TIMESTAMP '2024-12-31 00:00:00')
+                ) t(fips, hr)
+            """)
+            con.execute("CREATE TABLE counties AS SELECT * FROM (VALUES ('13001', 100), ('13003', NULL)) t(fips, denominator)")
+            con.execute("""
+                CREATE TABLE observed AS SELECT fips, d::DATE AS day, TRUE observed, 90 dqi, 1 pct_customers_tracked
+                FROM counties CROSS JOIN generate_series(DATE '2023-12-30', DATE '2025-01-01', INTERVAL 1 DAY) t(d)
+            """)
+            select_observed_episodes(con)
+            self.assertEqual(con.execute("SELECT fips, year FROM ep_obs").fetchall(), [("13001", 2023)])
+
     def test_raw_to_features_and_cache_invalidation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -134,6 +151,10 @@ class PipelineTests(unittest.TestCase):
             with connection(paths) as con:
                 attach_prepared(con, paths)
                 table, features, retro = build_table(con)
+                self.assertEqual(con.execute("""
+                    SELECT count(*) FROM labels JOIN ep_obs USING (fips, episode_id)
+                    WHERE year=2025 AND peak_24h IS NOT NULL
+                """).fetchone()[0], 0)
             self.assertEqual(len(table), 6)
             self.assertEqual(len(features), 36)
             tied = (
@@ -145,12 +166,10 @@ class PipelineTests(unittest.TestCase):
             pd.testing.assert_frame_equal(ordered, reversed_order)
             self.assertEqual(ordered.episode_id.tolist(), sorted(tied.episode_id))
             # 10:15 precedes exact t0=10:45, but belongs to preserved start-hour label.
-            self.assertEqual(
-                table.loc[table.fips.eq("13001"), "target"].tolist(), [1, 1, 1]
-            )
-            self.assertEqual(
-                table.loc[table.fips.eq("13003"), "target"].tolist(), [0, 0, 0]
-            )
+            development = table.loc[table.split.ne("test")]
+            self.assertEqual(development.loc[development.fips.eq("13001"), "target"].tolist(), [1, 1])
+            self.assertEqual(development.loc[development.fips.eq("13003"), "target"].tolist(), [0, 0])
+            self.assertTrue(table.loc[table.split.eq("test"), ["target", *retro.values()]].isna().all().all())
             self.assertTrue(table.t0.dt.minute.eq(45).all())
             self.assertTrue(
                 table.loc[table.fips.eq("13003"), "n_zone_coded"].eq(1).all()
@@ -190,18 +209,18 @@ class PipelineTests(unittest.TestCase):
             root = Path(tmp)
             raw = pd.DataFrame(
                 {
-                    "SOURCE_YEAR": ["2025", "2025"],
-                    "fips_code": ["09110"] * 2,
-                    "state": ["Connecticut"] * 2,
-                    "customers_out": ["10", "8"],
-                    "run_start_time": ["2025-01-01 10:00:00"] * 2,
+                    "SOURCE_YEAR": ["2025"] * 3,
+                    "fips_code": ["09110", "09110", "09120"],
+                    "state": ["Connecticut"] * 3,
+                    "customers_out": ["10", "8", "1"],
+                    "run_start_time": ["2025-01-01 10:00:00"] * 3,
                 }
             )
             weights = pd.DataFrame(
                 {
-                    "region_fips": ["09110"] * 2,
-                    "county_fips": ["09001", "09003"],
-                    "weight": [0.6, 0.4],
+                    "region_fips": ["09110", "09110", "09120", "09120"],
+                    "county_fips": ["09001", "09003", "09003", "09001"],
+                    "weight": [0.6, 0.4, 0.5, 0.5],
                 }
             )
             counties = pd.DataFrame(
@@ -219,7 +238,7 @@ class PipelineTests(unittest.TestCase):
                 rows = con.execute(
                     "SELECT fips,customers_out FROM outages_15min ORDER BY fips"
                 ).fetchall()
-            self.assertEqual(rows, [("09001", 6), ("09003", 4)])
+            self.assertEqual(rows, [("09001", 7), ("09003", 4)])
 
     def test_history_preserves_full_training_prior_dependency(self):
         original = pd.DataFrame(
@@ -264,6 +283,11 @@ class PipelineTests(unittest.TestCase):
             for name in [
                 "holdout/test_labels.parquet",
                 "processed/model_table/test_labels.parquet",
+                "data/holdout",
+                "data/HOLDOUT.previous/part.parquet",
+                "holdout.staging-abc/part.parquet",
+                r"processed\model_table\TEST_LABELS.PARQUET",
+                "data",
                 "../outside",
             ]:
                 with self.assertRaises(ValueError):
@@ -324,6 +348,9 @@ class PipelineTests(unittest.TestCase):
             family_rule(train, missing)
 
     def test_empty_distributions_are_unavailable(self):
+        sparse = pd.Series([0] * 990 + list(range(1, 12)))
+        self.assertEqual(psi(sparse, sparse), 0)
+        self.assertGreater(psi(sparse, pd.Series([11] * len(sparse))), 1)
         self.assertEqual(psi(pd.Series([1, 2]), pd.Series([1, 2])), 0)
         self.assertTrue(np.isnan(psi(pd.Series([1, 2]), pd.Series([np.nan]))))
         frames = [

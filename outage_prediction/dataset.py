@@ -270,6 +270,14 @@ def build_counties(census, mcc, ct_weights, regions):
 def clean_outages(con, output):
     """Write cleaned, deduplicated positive snapshots to a fresh staging directory."""
     OUT = Path(output)
+    invalid_weights = con.execute("""
+        SELECT region_fips FROM ct_weights GROUP BY region_fips
+        HAVING region_fips IS NULL OR count(DISTINCT county_fips) <> count(*)
+            OR count(weight) <> count(*) OR min(weight) < 0
+            OR NOT isfinite(sum(weight)) OR abs(sum(weight) - 1) > 0.000001
+    """).fetchone()
+    if invalid_weights:
+        raise ValueError(f"Invalid Connecticut population weights for {invalid_weights[0]}")
     # A. EAGLE-I OUTAGES (15-minute)
     # Timestamps are snapped to the nearest 15 minutes (add 7.5 min, then round down).
     con.execute(f"""
@@ -309,14 +317,26 @@ def clean_outages(con, output):
             FROM eaglei_typed WHERE customers_out > 0
             GROUP BY fips, ts
         ),
-        ct_mapped AS (
-            SELECT coalesce(w.county_fips, p.fips) AS fips, p.ts, p.state,
-                   p.customers_out * coalesce(w.weight, 1) AS customers_out
-            FROM positive p LEFT JOIN ct_weights w ON w.region_fips = p.fips
+        ct_shares AS (
+            SELECT p.*, w.county_fips, p.customers_out * w.weight
+                / sum(w.weight) OVER (PARTITION BY p.fips, p.ts) AS quota
+            FROM positive p JOIN ct_weights w ON w.region_fips = p.fips
+        ),
+        ct_ranked AS (
+            SELECT *, floor(quota)::BIGINT AS whole,
+                   customers_out - sum(floor(quota)::BIGINT) OVER (PARTITION BY fips, ts) AS remaining,
+                   row_number() OVER (PARTITION BY fips, ts ORDER BY quota - floor(quota) DESC, county_fips) AS remainder_rank
+            FROM ct_shares
+        ),
+        allocated AS (
+            SELECT p.fips, p.ts, p.customers_out, p.state
+            FROM positive p ANTI JOIN ct_weights w ON w.region_fips = p.fips
+            UNION ALL
+            SELECT county_fips, ts, whole + (remainder_rank <= remaining)::INT, state FROM ct_ranked
         ),
         combined AS (
-            SELECT fips, ts, any_value(state) AS state, CAST(round(sum(customers_out)) AS BIGINT) AS customers_out
-            FROM ct_mapped GROUP BY fips, ts
+            SELECT fips, ts, any_value(state) AS state, sum(customers_out)::BIGINT AS customers_out
+            FROM allocated GROUP BY fips, ts
         )
         SELECT c.fips, c.state, c.ts,
                year(c.ts)                                            AS year,
@@ -326,7 +346,8 @@ def clean_outages(con, output):
                d.denominator                                         AS mcc_customers,
                d.denominator_source,
                least(c.customers_out, d.denominator) / d.denominator AS pct_out
-        FROM combined c LEFT JOIN counties d USING (fips)
+        FROM combined c LEFT JOIN counties d ON c.fips = d.fips
+            AND d.denominator > 0 AND isfinite(d.denominator)
         WHERE c.customers_out > 0 AND year(c.ts) BETWEEN {FIRST_YEAR} AND {LAST_YEAR}
     ) TO '{(OUT / "outages_15min").as_posix()}' (FORMAT parquet, PARTITION_BY (year))
     """)
@@ -539,6 +560,9 @@ def preparation_checks(con):
     q = partial(query, con)
     # F. OUTPUT CHECKS
     checks = {
+        "counties: ineligible denominator": q(
+            "SELECT count(*) FROM counties WHERE denominator IS NULL OR denominator <= 0 OR NOT isfinite(denominator)"
+        ).iat[0, 0],
         "outages_15min: duplicate fips+ts": q(
             "SELECT count(*) - count(DISTINCT (fips, ts)) FROM outages_15min"
         ).iat[0, 0],
@@ -602,7 +626,7 @@ def prepare(paths=None, *, export_dir=None, memory_limit="16GB"):
             required = {
                 k: v == 0
                 for k, v in checks.items()
-                if k != "storm_county: fips not in county lookup"
+                if k not in {"storm_county: fips not in county lookup", "counties: ineligible denominator"}
             }
             require_checks(required, name="preparation")
             (stage / "build.json").write_text(

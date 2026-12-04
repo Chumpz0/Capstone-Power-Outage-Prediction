@@ -7,7 +7,7 @@ No import downloads data, creates directories, or configures credentials.
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import tempfile
@@ -53,6 +53,15 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def _sealed_path(path):
+    parts = PureWindowsPath(path).parts
+    return any(
+        "test_labels" in part or part == "test_predictions.parquet"
+        or part == "holdout" or part.startswith(("holdout.previous", "holdout.staging-"))
+        for part in (part.casefold().rstrip(" .") for part in parts)
+    )
+
+
 def git_commit():
     """Return the current commit without treating uncommitted changes as committed."""
     try:
@@ -74,13 +83,13 @@ class DataSource:
     def metadata(self):
         """Describe the actual source, hashing local non-holdout files only."""
         result = {"path": self.path, "logical_path": self.logical_path}
+        if _sealed_path(self.logical_path) or (
+            not self.revision and _sealed_path(Path(self.path).resolve())
+        ):
+            raise ValueError("Sealed labels must not be opened for provenance checks")
         if self.revision:
             result.update(hf_dataset=HF_DATASET, hf_revision=self.revision)
         elif Path(self.path).is_file():
-            if "test_labels" in self.logical_path or "holdout/" in self.logical_path:
-                raise ValueError(
-                    "Sealed labels must not be opened for provenance checks"
-                )
             result.update(sha256=sha256(self.path), hf_revision_verified=False)
         return result
 
@@ -113,7 +122,7 @@ class ProjectPaths:
         """Return new and legacy locations without touching file contents."""
         logical = str(logical).replace("\\", "/")
         rel = Path(logical)
-        if rel.is_absolute() or ".." in rel.parts:
+        if PureWindowsPath(logical).anchor or ".." in rel.parts or any(c in logical for c in "*?[]:"):
             raise ValueError("Expected a project-relative logical data path")
         if logical.startswith("processed/model_table/"):
             new = "data/processed/" + logical.removeprefix("processed/model_table/")
@@ -134,13 +143,26 @@ class ProjectPaths:
     def resolve(self, logical, *, allow_holdout=False):
         """Resolve without remote I/O. Reader errors never trigger an unpinned fallback."""
         logical = str(logical).replace("\\", "/")
-        if (
-            "test_labels" in logical or logical.startswith("holdout/")
-        ) and not allow_holdout:
+        if _sealed_path(logical) and not allow_holdout:
             raise ValueError("Test labels are sealed until final evaluation")
+        partitioned = logical in {
+            "data/02_combined/eaglei_outages", "processed/outages_15min", "processed/outages_hourly",
+        }
+        if not partitioned and not Path(logical).suffix:
+            raise ValueError("Expected a data file or a known partitioned dataset")
         for candidate in self.candidates(logical):
-            if candidate.exists():
-                return DataSource(candidate.as_posix(), logical)
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(self.root.resolve()):
+                raise ValueError("Resolved data path is outside the project")
+            if _sealed_path(resolved) and not allow_holdout:
+                raise ValueError("Test labels are sealed until final evaluation")
+            if resolved.exists():
+                if resolved.is_dir():
+                    if not partitioned:
+                        raise ValueError("Expected a data file")
+                    if (self.root.resolve() / "data/holdout").is_relative_to(resolved):
+                        raise ValueError("Partitioned dataset contains a protected location")
+                return DataSource(resolved.as_posix(), logical)
         if self.offline:
             raise FileNotFoundError(f"No local copy of {logical}")
         if not self.revision or self.revision in {"main", "HEAD"}:

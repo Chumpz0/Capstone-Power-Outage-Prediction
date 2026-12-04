@@ -187,7 +187,7 @@ def group_pr_auc(y, p, p_ref, groups):
 
 
 def evaluate(frame, p, train, p_ref=None, *, bootstrap=False, n_boot=N_BOOT,
-             split="validation"):
+             seed=SEED, split="validation"):
     """Return (scalar metrics, diagnostic DataFrames) for labeled, keyed rows.
 
     Predictions are positional arrays or Series with exactly matching indexes.
@@ -263,6 +263,7 @@ def evaluate(frame, p, train, p_ref=None, *, bootstrap=False, n_boot=N_BOOT,
             np.asarray(p_ref, dtype=float),
             frame["episode_id"].to_numpy(),
             n_boot=n_boot,
+            seed=seed,
         )
         m["pr_auc_gain_ci_low"], m["pr_auc_gain_ci_high"] = lo, hi
 

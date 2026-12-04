@@ -71,17 +71,6 @@ Adjust the trial, fold, and bootstrap counts as needed. Set `--run-dir` to the d
 
 ## Frozen 2025 evaluation
 
-<details>
-<summary>Reproduce the final evaluation with authorized holdout access</summary>
+The project completed its one authorized 2025 score on November 25, 2026. Use the [published aggregate results](evaluation.md#final-2025-results-2026-11-25) for that evaluation. Treat the original score directory’s row-level predictions file as sealed because that historical file contains outcomes.
 
-Point `$run` to the original saved nested run and `$frozen` to a new output directory. Run the commands in order.
-
-```powershell
-$run = "models/nested-20261124-215019"
-$frozen = "models/final-frozen-1"
-python -m outage_prediction.final_evaluation freeze --run-dir $run --offline --output-dir $frozen
-python -m outage_prediction.final_evaluation benchmark --frozen-dir $frozen --offline --output-dir models/final-benchmark-1
-python -m outage_prediction.final_evaluation score --frozen-dir $frozen --allow-holdout --offline --output-dir models/final-test-1
-```
-
-</details>
+For separately authorized work, the current freeze and score steps require local release files. Freeze verifies train, validation and test features against the processed `build.json` and checks the saved run’s development data hashes. Scoring additionally requires a label digest issued with that release and explicit holdout authorization. A feature-only release supports freezing predictions. The one-time scoring decision remains a project procedure.

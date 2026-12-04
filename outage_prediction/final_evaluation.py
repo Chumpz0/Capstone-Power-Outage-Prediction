@@ -5,10 +5,14 @@ calibration, threshold-selection, rebuilding, or upload path.
 """
 
 import argparse
+from dataclasses import replace
 from datetime import datetime, timezone
+import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import platform
+import re
 import shutil
 import time
 
@@ -20,11 +24,11 @@ from sklearn.frozen import FrozenEstimator
 from sklearn.metrics import average_precision_score, brier_score_loss
 
 from .config import (FAMILIES, FEATURES, HISTORY_FEATURES, N_BOOT, ROOT, SEED, ProjectPaths,
-                     data_version, git_commit, sha256, staged_directory)
+                     git_commit, sha256, staged_directory)
 from .evaluation import (calibration_deciles, evaluate, family_rates, naive_rules,
                          precision_at_top, recall_at_top, validate_features, validate_frame,
                          validate_probabilities)
-from .train import load_model_data
+from .features import last_label_hour, rebuild_history
 
 KEYS = ["fips", "episode_id"]
 CUTOFF = pd.Timestamp("2024-07-01", tz="UTC")
@@ -73,11 +77,10 @@ def choose_calibration(model, validation, features):
     """
     validate_frame(validation, "validation", features)
     times = pd.to_datetime(validation.t0, utc=True, errors="raise")
-    if times.isna().any() or not times.dt.year.eq(2024).all():
-        raise ValueError("Calibration requires valid 2024 t0 values")
-    later = times.ge(CUTOFF)
+    end = last_label_hour(validation)
+    later = times.ge(CUTOFF) & end.dt.year.eq(2024)
     shared = validation.loc[later, "episode_id"]
-    early = ~later & ~validation.episode_id.isin(shared)
+    early = end.lt(CUTOFF) & ~validation.episode_id.isin(shared)
     membership = validation[KEYS + ["year", "t0"]].copy()
     membership["role"] = np.where(later, "comparison", np.where(early, "calibration_fit", "purged"))
     fit, compare = validation.loc[early], validation.loc[later]
@@ -171,10 +174,31 @@ def coverage_sensitivity(validation, probabilities, observations):
             "excluded_rows": int((~strict).sum()), "results": rows}
 
 
+def verified_parquet(path, expected_hash, *, columns=None):
+    """Decode only the local bytes matching the digest recorded at release."""
+    if not isinstance(expected_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise ValueError("Missing or invalid release digest")
+    content = Path(path).read_bytes()
+    if hashlib.sha256(content).hexdigest() != expected_hash:
+        raise ValueError(f"Release digest mismatch for {Path(path).name}")
+    return pd.read_parquet(BytesIO(content), columns=columns)
+
+
+def coverage_observations(paths, validation):
+    """Read the UTC dates needed for the first and last label hours."""
+    source = paths.resolve("processed/county_observed_daily.parquet")
+    observations = pd.read_parquet(
+        source.path, columns=["fips", "day", "rows_any", "null_readings"],
+        filters=[("day", ">=", pd.to_datetime(validation.t0, utc=True).min().date()),
+                 ("day", "<=", last_label_hour(validation).max().date())],
+    )
+    return observations.assign(rows_non_null=observations.rows_any - observations.null_readings)
+
+
 def freeze(run_dir, output_dir, paths=None, *, expected_rows=32098, n_boot=N_BOOT,
            observations=None):
     """Verify a saved run, select calibration, and publish label-free test predictions."""
-    paths, run_dir, output_dir = paths or ProjectPaths(offline=True), Path(run_dir), Path(output_dir)
+    paths, run_dir, output_dir = replace(paths or ProjectPaths(), offline=True), Path(run_dir), Path(output_dir)
     if output_dir.exists():
         raise FileExistsError(output_dir)
     if expected_rows < 2 or n_boot < 1:
@@ -184,13 +208,28 @@ def freeze(run_dir, output_dir, paths=None, *, expected_rows=32098, n_boot=N_BOO
         raise ValueError("Final evaluation requires a real-data saved run")
     if config["features"] != FEATURES:
         raise ValueError("Saved feature order differs from the released selected model")
-    train, validation, sources = load_model_data(paths)
+    prefix = "processed/model_table/"
+    release = json.loads(Path(paths.resolve(prefix + "build.json").path).read_text(encoding="utf-8"))
+    if release.get("definition") != "retrospective-hourly-v2":
+        raise ValueError("Final evaluation requires a release with verified artifact digests")
+    frames, actual_sources = [], []
+    for name in ["train.parquet", "validation.parquet", "test_features.parquet"]:
+        source = paths.resolve(prefix + name)
+        digest = release["sha256"][name]
+        frames.append(verified_parquet(source.path, digest))
+        actual_sources.append({"path": source.path, "logical_path": source.logical_path,
+                               "sha256": digest, "hf_revision_verified": False})
+    train, validation, test = frames
     for frame, name in [(train, "train"), (validation, "validation")]:
         validate_frame(frame, name)
-    actual_sources = data_version(sources)["sources"]
-    for source in actual_sources:
+        cutoff = 2024 if name == "train" else 2025
+        if last_label_hour(frame).dt.year.ge(cutoff).any():
+            raise ValueError(f"{name}: outcome window crosses the split cutoff")
+    for source in actual_sources[:2]:
         recorded = next(s for s in config["sources"] if s["logical_path"] == source["logical_path"])
-        if not recorded.get("sha256") or recorded["sha256"] != source.get("sha256"):
+        if not recorded.get("sha256"):
+            raise ValueError("Freeze requires a saved run with local training and validation SHA-256 digests")
+        if recorded["sha256"] != source["sha256"]:
             raise ValueError("Saved training/validation data hashes do not match")
     model = joblib.load(run_dir / "model.joblib")
     raw = validate_probabilities(validation, model.predict_proba(validation[FEATURES])[:, 1])
@@ -198,7 +237,8 @@ def freeze(run_dir, output_dir, paths=None, *, expected_rows=32098, n_boot=N_BOO
     if not saved[KEYS + ["year"]].equals(validation[KEYS + ["year"]].reset_index(drop=True)):
         raise ValueError("Saved validation keys differ")
     np.testing.assert_allclose(raw, saved.probability, rtol=1e-12, atol=1e-12)
-    reproduced, _ = evaluate(validation, raw, train)
+    bootstrap = config.get("validation_bootstrap") or {"n_boot": N_BOOT, "seed": SEED}
+    reproduced, _ = evaluate(validation, raw, train, bootstrap=config.get("bootstrap", False), **bootstrap)
     recorded = json.loads((run_dir / "validation_metrics.json").read_text())
     for key, value in recorded.items():
         if isinstance(value, (float, int)):
@@ -210,22 +250,11 @@ def freeze(run_dir, output_dir, paths=None, *, expected_rows=32098, n_boot=N_BOO
     np.testing.assert_array_equal(raw, model.predict_proba(validation[FEATURES])[:, 1])
     selected_validation = validate_probabilities(validation, predictor.predict_proba(validation[FEATURES])[:, 1])
     if observations is None:
-        coverage_source = paths.resolve("processed/county_observed_daily.parquet")
-        observations = pd.read_parquet(
-            coverage_source.path, columns=["fips", "day", "rows_any", "null_readings"],
-            filters=[("day", ">=", datetime(2024, 1, 1).date()),
-                     ("day", "<", datetime(2025, 1, 1).date())],
-        )
-        observations["rows_non_null"] = observations.rows_any - observations.null_readings
+        observations = coverage_observations(paths, validation)
     sensitivity = coverage_sensitivity(validation, selected_validation, observations)
-    test_source = paths.resolve("processed/model_table/test_features.parquet")
-    test = pd.read_parquet(test_source.path)
     development = sorted(set(train.episode_id) | set(validation.episode_id))
     validate_test_features(test, development, expected_rows)
-    from .nested_cv import rebuild_history
-    history_train, history_test = rebuild_history(
-        train, test.assign(target=np.nan, retro_peak_24h=np.nan)
-    )
+    history_train, history_test = rebuild_history(train, test)
     for released, rebuilt in [(train, history_train), (test, history_test)]:
         np.testing.assert_allclose(released[HISTORY_FEATURES], rebuilt[HISTORY_FEATURES],
                                    rtol=1e-12, atol=1e-12)
@@ -259,7 +288,7 @@ def freeze(run_dir, output_dir, paths=None, *, expected_rows=32098, n_boot=N_BOO
             "frozen_at_utc": timestamp(), "git_commit": git_commit(),
             "original_run": str(run_dir), "original_model_sha256": sha256(run_dir / "model.joblib"),
             "features": FEATURES, "expected_test_rows": expected_rows,
-            "sources": actual_sources + [test_source.metadata()],
+            "sources": actual_sources, "release": release,
             "calibration": calibration, "limitations": LIMITATIONS,
             "bootstrap": {"n_boot": n_boot, "seed": SEED, "cluster": "episode_id", "interval": "95% percentile AP gain"},
             "success_criteria": ["AP > reference", "Brier <= reference", "top10 recall >= reference"],
@@ -323,23 +352,29 @@ def score(frozen_dir, output_dir, paths=None, *, allow_holdout=False):
     if output_dir.exists():
         raise FileExistsError(output_dir)
     manifest = verify_bundle(frozen_dir)
-    paths = paths or ProjectPaths(offline=True)
+    paths = replace(paths or ProjectPaths(), offline=True)
+    label_digest = manifest.get("release", {}).get("labels_sha256")
+    if not isinstance(label_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", label_digest):
+        raise ValueError("Frozen release has no verified label digest")
     features = pd.read_parquet(frozen_dir / "test_features.parquet")
     predictions = pd.read_parquet(frozen_dir / "test_predictions.parquet")
     development = json.loads((frozen_dir / "development_episodes.json").read_text())
     validate_test_features(features, development, manifest["expected_test_rows"])
     train_source = paths.resolve("processed/model_table/train.parquet")
     recorded_train = next(s for s in manifest["sources"] if s["logical_path"] == train_source.logical_path)
-    if train_source.metadata().get("sha256") != recorded_train.get("sha256"):
-        raise ValueError("Training source changed since freeze")
-    train = pd.read_parquet(train_source.path)
+    train = verified_parquet(train_source.path, recorded_train.get("sha256"))
     reference = json.loads((frozen_dir / "reference.json").read_text())
     np.testing.assert_allclose(predictions.reference_probability, reference_predict(features, reference),
                                rtol=1e-12, atol=1e-12)
     # This is the sole real holdout-label resolution/read in the final-evaluation module.
+    receipt = paths.resolve("holdout/release.json", allow_holdout=True)
+    if json.loads(Path(receipt.path).read_text(encoding="utf-8")) != manifest["release"]:
+        raise ValueError("Sealed and frozen feature releases differ")
     label_source = paths.resolve("holdout/test_labels.parquet", allow_holdout=True)
+    if Path(label_source.path).parent != Path(receipt.path).parent:
+        raise ValueError("Sealed release metadata and labels must belong to the same release directory")
     label_accessed_at = timestamp()
-    labels = pd.read_parquet(label_source.path, columns=KEYS + ["target"])
+    labels = verified_parquet(label_source.path, label_digest, columns=KEYS + ["target"])
     labeled, aligned = align_labels(features, predictions, labels)
     p, p_ref = aligned.probability.to_numpy(), aligned.reference_probability.to_numpy()
     metrics, tables = evaluate(labeled, p, train, p_ref=p_ref, split="test",
@@ -352,8 +387,8 @@ def score(frozen_dir, output_dir, paths=None, *, allow_holdout=False):
     from .plots import calibration_plot, pr_curve_plot
     import matplotlib.pyplot as plt
     with staged_directory(output_dir) as stage:
-        joined = aligned.assign(target=labeled.target.to_numpy())
-        joined.to_parquet(stage / "test_predictions.parquet", index=False)
+        aligned[KEYS + ["year", "probability", "reference_probability"]].to_parquet(
+            stage / "test_predictions.parquet", index=False)
         write_json(stage / "test_metrics.json", metrics)
         for name, table in tables.items():
             table.to_csv(stage / f"{name}.csv", index=False)
@@ -367,7 +402,7 @@ def score(frozen_dir, output_dir, paths=None, *, allow_holdout=False):
             "scored_at_utc": timestamp(), "labels_accessed_at_utc": label_accessed_at,
             "frozen_at_utc": manifest["frozen_at_utc"],
             "frozen_manifest_sha256": sha256(frozen_dir / "manifest.json"),
-            "labels_sha256": sha256(label_source.path), "rows": len(labeled),
+            "labels_sha256": label_digest, "rows": len(labeled),
             "bootstrap": manifest["bootstrap"], "independent_metrics": independent,
             "calibration": manifest["calibration"], "limitations": LIMITATIONS,
             "artifacts": {p.name: sha256(p) for p in stage.iterdir() if p.is_file()},

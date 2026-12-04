@@ -10,9 +10,9 @@ import pandas as pd
 from sklearn.metrics import average_precision_score, brier_score_loss
 from sklearn.model_selection import ParameterSampler
 
-from .config import FEATURES, HISTORY_FEATURES, ProjectPaths, SEED
+from .config import FEATURES, ProjectPaths, SEED
 from .evaluation import validate_frame, validate_probabilities
-from .features import add_history
+from .features import development_frames, last_label_hour, rebuild_history
 from .train import build_model, fit_model, load_model_data, save_run
 
 
@@ -24,34 +24,15 @@ def year_folds(frame, n_splits):
     if len(years) <= n_splits:
         raise ValueError("Not enough years for the requested expanding-year folds")
     folds = []
+    end_year = last_label_hour(frame).dt.year
     for year in years[-n_splits:]:
-        held = frame.loc[frame.year.eq(year)].copy()
+        held = frame.loc[frame.year.eq(year) & end_year.eq(year)].copy()
         past = frame.loc[frame.year.lt(year)]
-        train = past.loc[~past.episode_id.isin(held.episode_id)].copy()
+        train = frame.loc[frame.year.lt(year) & end_year.lt(year) & ~frame.episode_id.isin(held.episode_id)].copy()
         validate_frame(train, "train")
         validate_frame(held, "train")  # Both sides must remain within 2017-2023.
         folds.append((train, held, len(past) - len(train)))
     return folds
-
-
-def rebuild_history(train, held):
-    """Discard released histories and derive replacements from fold training outcomes only.
-
-    Retains the released leave-one-training-year-out definition and fold-training
-    smoothing priors. Held-out targets and peaks cannot affect either transform.
-    """
-    for frame in (train, held):
-        if "retro_peak_24h" not in frame:
-            raise ValueError("Fold history requires retro_peak_24h in labeled source data")
-    inputs = pd.concat([
-        train.assign(split="train", peak_24h=train.retro_peak_24h),
-        held.assign(split="validation", target=np.nan, peak_24h=np.nan),
-    ], ignore_index=True)
-    rebuilt = add_history(inputs.drop(columns=HISTORY_FEATURES))
-    left, right = train.copy(), held.copy()
-    left[HISTORY_FEATURES] = rebuilt.iloc[:len(train)][HISTORY_FEATURES].to_numpy()
-    right[HISTORY_FEATURES] = rebuilt.iloc[len(train):][HISTORY_FEATURES].to_numpy()
-    return left, right
 
 
 def _predict(train, held, parameters):
@@ -102,6 +83,7 @@ def nested_cv(train, validation, *, n_trials=12, outer_folds=3, inner_folds=3,
     validate_frame(validation, "validation")
     if set(train.episode_id) & set(validation.episode_id):
         raise ValueError("Training and validation share storm episodes")
+    train, validation = development_frames(train, validation)
     if isinstance(n_trials, bool) or not isinstance(n_trials, int) or n_trials < 1:
         raise ValueError("n_trials must be a positive integer")
     space = {

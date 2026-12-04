@@ -100,6 +100,12 @@ breaks ties between episodes sharing the same county/start time, so rebuild
 ordering does not depend on SQL aggregation order. Released files were not
 replaced when this ordering fix was introduced.
 
+### Changes for subsequent builds
+
+The counts and results above describe the November 2026 release. New builds exclude counties with missing, nonfinite or nonpositive denominators. Connecticut region snapshots allocate integer customers by largest fractional remainder, breaking ties by county FIPS before summing county counts and applying the cap.
+
+Training and validation rows must finish label hour 23 before the next split begins. Expanding-year folds apply the same rule at their cutoffs, and January–June calibration rows must finish before July 1 UTC. Filtering precedes history computation. Ordinary builds use only the preceding hourly outage bins for test rows. Explicit label generation records the sealed file’s digest alongside the development and test-feature digests in the processed release manifest.
+
 Upstream release dates, reference-file provenance, redistribution terms, and the
 intended final release name still require team completion. Author/contact details
 and the extended release description are retained in the [dataset card](../reports/dataset_card.md).

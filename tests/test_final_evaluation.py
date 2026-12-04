@@ -1,6 +1,7 @@
 """Exercise freeze-to-score boundaries with synthetic years and temporary files."""
 
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,17 +12,17 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score, brier_score_loss
 
-from outage_prediction.config import FEATURES, ProjectPaths
+from outage_prediction.config import FEATURES, ProjectPaths, sha256
 from outage_prediction.evaluation import evaluate
 from outage_prediction.final_evaluation import (
-    align_labels, choose_calibration, coverage_sensitivity, freeze,
-    prefer_calibrated, reference_parameters, reference_predict, score, verify_bundle,
+    align_labels, choose_calibration, coverage_observations, coverage_sensitivity, freeze,
+    prefer_calibrated, reference_parameters, reference_predict, score, verified_parquet, verify_bundle,
 )
 from outage_prediction.train import fit_model, save_run, synthetic_frames
 
 
 class FinalEvaluationTests(unittest.TestCase):
-    def fixture(self, root):
+    def fixture(self, root, *, with_labels=False, bootstrap=False):
         """Prepare a real-schema tiny saved run and separate synthetic holdout labels."""
         train, validation = synthetic_frames()
         for frame in (train, validation):
@@ -35,17 +36,26 @@ class FinalEvaluationTests(unittest.TestCase):
         from outage_prediction.nested_cv import rebuild_history
         train, validation = rebuild_history(train, validation)
         _, test = rebuild_history(train, test)
-        processed, holdout = root / "data/processed", root / "data/holdout"
+        processed = root / "data/processed"
         processed.mkdir(parents=True)
-        holdout.mkdir(parents=True)
         train.to_parquet(processed / "train.parquet", index=False)
         validation.to_parquet(processed / "validation.parquet", index=False)
         test.drop(columns=["target", "retro_peak_24h"]).to_parquet(processed / "test_features.parquet", index=False)
-        test[["fips", "episode_id", "target"]].to_parquet(holdout / "test_labels.parquet", index=False)
+        payload = test[["fips", "episode_id", "target"]].sample(frac=1, random_state=1).to_parquet(index=False)
+        if with_labels:
+            holdout = root / "data/holdout"
+            holdout.mkdir(parents=True)
+            (holdout / "test_labels.parquet").write_bytes(payload)
+        release = {"definition": "retrospective-hourly-v2",
+                   "sha256": {p.name: sha256(p) for p in processed.glob("*.parquet")},
+                   "labels_sha256": hashlib.sha256(payload).hexdigest()}
+        (processed / "build.json").write_text(json.dumps(release))
+        if with_labels:
+            (holdout / "release.json").write_text(json.dumps(release))
         paths = ProjectPaths(root, offline=True)
         sources = [paths.resolve(f"processed/model_table/{name}.parquet") for name in ["train", "validation"]]
         run = root / "run"
-        fitted = fit_model(train, validation, n_estimators=5, sources=sources)
+        fitted = fit_model(train, validation, n_estimators=5, sources=sources, bootstrap=bootstrap)
         save_run(fitted, run, validation, train)
         start = validation.t0.dt.floor("h")
         observations = pd.concat([
@@ -62,7 +72,7 @@ class FinalEvaluationTests(unittest.TestCase):
     def test_complete_workflow_keeps_labels_sealed_until_explicit_score(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            paths, run, train, val, test, observations, _ = self.fixture(root)
+            paths, run, train, val, test, observations, _ = self.fixture(root, with_labels=True)
             frozen = root / "frozen"
             original_read = pd.read_parquet
             reads = []
@@ -82,14 +92,13 @@ class FinalEvaluationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "allow-holdout"):
                     score(frozen, root / "refused", paths)
                 read.assert_not_called()
-            # A shuffled label file must score exactly the same keyed rows.
-            test[["fips", "episode_id", "target"]].sample(frac=1, random_state=1).to_parquet(
-                root / "data/holdout/test_labels.parquet", index=False)
             with patch("sklearn.ensemble.GradientBoostingClassifier.fit", side_effect=AssertionError("No refitting")):
                 first = score(frozen, root / "scored", paths, allow_holdout=True)
                 second = score(frozen, root / "reproduced", paths, allow_holdout=True)
             self.assertEqual(first, second)
-            joined = pd.read_parquet(root / "scored/test_predictions.parquet")
+            predictions = pd.read_parquet(root / "scored/test_predictions.parquet")
+            self.assertEqual(set(predictions), {"fips", "episode_id", "year", "probability", "reference_probability"})
+            joined = predictions.merge(test[["fips", "episode_id", "target"]], validate="one_to_one")
             self.assertEqual(first["rows"], len(test))
             self.assertEqual(first["pr_auc"], average_precision_score(joined.target, joined.probability))
             self.assertEqual(first["brier"], brier_score_loss(joined.target, joined.probability))
@@ -97,6 +106,11 @@ class FinalEvaluationTests(unittest.TestCase):
             self.assertNotIn("passes_all_validation", first)
             with self.assertRaises(FileExistsError):
                 score(frozen, root / "scored", paths, allow_holdout=True)
+            (root / "data/holdout/release.json").write_text("{}")
+            with patch.object(ProjectPaths, "resolve", autospec=True, side_effect=ProjectPaths.resolve) as resolve:
+                with self.assertRaisesRegex(ValueError, "releases differ"):
+                    score(frozen, root / "stale", paths, allow_holdout=True)
+                self.assertFalse(any("test_labels" in call.args[1] for call in resolve.call_args_list))
 
     def test_calibration_never_refits_base_or_uses_later_labels_for_fitting(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -104,6 +118,8 @@ class FinalEvaluationTests(unittest.TestCase):
             original = model.predict_proba(val[FEATURES]).copy()
             # Introduce an episode shared across the fixed cutoff.
             val.loc[0, "episode_id"] = val.episode_id.iloc[-1]
+            val.loc[1, "t0"] = pd.Timestamp("2024-06-30 01:00", tz="UTC")
+            val.loc[2, "t0"] = pd.Timestamp("2024-06-30 00:59", tz="UTC")
             fits = []
             from sklearn.calibration import CalibratedClassifierCV
             original_fit = CalibratedClassifierCV.fit
@@ -121,8 +137,10 @@ class FinalEvaluationTests(unittest.TestCase):
             self.assertEqual(fits[0][0], fits[1][0])
             pd.testing.assert_series_equal(fits[0][1], fits[1][1])
             self.assertNotIn(0, fits[0][0])
+            self.assertNotIn(1, fits[0][0])
+            self.assertIn(2, fits[0][0])
             self.assertTrue(val.loc[fits[0][0], "t0"].lt("2024-07-01").all())
-            self.assertEqual(decision["purged_rows"], 1)
+            self.assertEqual(decision["purged_rows"], 2)
             self.assertFalse(decision["refit_after_comparison"])
             self.assertEqual(tables["calibration_membership"].role.iloc[0], "purged")
             np.testing.assert_array_equal(original, model.predict_proba(val[FEATURES]))
@@ -137,6 +155,28 @@ class FinalEvaluationTests(unittest.TestCase):
                        {**raw, "brier": 0.09, "pr_auc": 0.59},
                        {**raw, "brier": 0.09, "recall_top10": 0.39}]:
             self.assertFalse(prefer_calibrated(raw, values))
+
+    def test_release_digest_checked_before_parquet_decode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.parquet"
+            pd.DataFrame({"value": [1]}).to_parquet(path)
+            original = sha256(path)
+            self.assertEqual(verified_parquet(path, original).value.tolist(), [1])
+            pd.DataFrame({"value": [0]}).to_parquet(path)
+            with patch("pandas.read_parquet") as read:
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    verified_parquet(path, original)
+                read.assert_not_called()
+
+    def test_freeze_reproduces_validation_bootstrap_on_an_unlabeled_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths, run, _, _, test, _, _ = self.fixture(root, bootstrap=True)
+            manifest = freeze(run, root / "frozen", paths, expected_rows=len(test), n_boot=7)
+            metrics = json.loads((root / "frozen/reproduced_validation_metrics.json").read_text())
+            self.assertIn("pr_auc_gain_ci_low", metrics)
+            self.assertFalse(manifest["test_labels_accessed"])
+            self.assertEqual(manifest["bootstrap"]["n_boot"], 7)
 
     def test_alignment_and_year_boundaries_reject_bad_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -192,6 +232,18 @@ class FinalEvaluationTests(unittest.TestCase):
             self.assertEqual(summary["excluded_rows"], 0)
             summary = coverage_sensitivity(val, p, observations.loc[observations.fips.ne(val.fips.iloc[0])])
             self.assertEqual(summary["excluded_rows"], 1)
+
+    def test_reference_coverage_reads_january_for_a_december_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = ProjectPaths(Path(tmp), offline=True)
+            paths.interim.mkdir(parents=True)
+            val = pd.DataFrame({"fips": ["13001"], "year": [2024], "t0": ["2024-12-31 01:00"], "target": [1]})
+            days = pd.date_range("2024-12-30", "2025-01-02")
+            daily = pd.DataFrame({"fips": "13001", "day": days.date, "rows_any": 1, "null_readings": 0})
+            daily.to_parquet(paths.interim / "county_observed_daily.parquet", index=False)
+            observations = coverage_observations(paths, val)
+            self.assertEqual(observations.day.tolist(), days.date[1:3].tolist())
+            self.assertEqual(coverage_sensitivity(val, [0.5], observations)["excluded_rows"], 0)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from outage_prediction.config import FEATURES, HISTORY_FEATURES
+from outage_prediction.features import development_frames
 from outage_prediction.nested_cv import nested_cv, rebuild_history, year_folds
 from outage_prediction.train import save_run, synthetic_frames
 
@@ -22,6 +23,25 @@ def frames():
 
 
 class NestedCVTests(unittest.TestCase):
+    def test_window_purge_precedes_fold_and_development_history(self):
+        train, validation = frames()
+        train["fips"] = "00001"
+        validation["fips"] = "00001"
+        crossing = train.index[train.year.eq(2023)][0]
+        train.loc[crossing, "t0"] = pd.Timestamp("2023-12-31 01:00", tz="UTC")
+        validation.loc[0, "t0"] = pd.Timestamp("2024-12-31 01:00", tz="UTC")
+        left, right = development_frames(train, validation)
+        self.assertNotIn(crossing, left.index)
+        self.assertNotIn(0, right.index)
+        self.assertTrue(right.hist_episodes.eq(len(left)).all())
+        self.assertTrue(np.allclose(right.hist_outage_rate, left.target.mean()))
+        earlier = train.index[train.year.eq(2022)][0]
+        train.loc[earlier, "t0"] = pd.Timestamp("2022-12-31 22:00", tz="UTC")
+        fold_train, held, purged = year_folds(train, 1)[0]
+        self.assertNotIn(earlier, fold_train.index)
+        self.assertNotIn(crossing, held.index)
+        self.assertEqual(purged, 1)
+
     def test_folds_are_past_only_and_purge_shared_episodes(self):
         train, _ = frames()
         earlier = train.index[train.year.eq(2022)][0]

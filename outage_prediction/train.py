@@ -23,6 +23,7 @@ from .config import (
     HISTORY_FEATURES as HISTORY_FEATURES,
     FEATURE_SET,
     SEED,
+    N_BOOT,
     ROOT,
     sha256,
     git_commit,
@@ -30,6 +31,7 @@ from .config import (
     staged_directory,
 )
 from .evaluation import validate_frame, validate_probabilities, evaluate, naive_rules
+from .features import development_frames
 
 
 def build_model(n_estimators=100, learning_rate=0.1, max_depth=3):
@@ -80,6 +82,7 @@ def synthetic_frames():
         )
         for family in FAMILIES:
             frame[f"n_{family}"] = rng.integers(1, 4, n)
+        frame["t0"] = pd.to_datetime(frame.year.astype(str) + "-03-01", utc=True)
         frame.loc[::11, "pre_peak_24h"] = np.nan
         frames.append(frame)
     return frames
@@ -123,10 +126,11 @@ def fit_model(
     if kind not in {"boosting", "baseline"}:
         raise ValueError("Model kind must be baseline or boosting")
     features = FEATURES if kind == "boosting" else BASE_FEATURES
-    validate_frame(train, "train", features)
-    validate_frame(validation, "validation", features)
+    train, validation = development_frames(train, validation)
     if set(train.episode_id) & set(validation.episode_id):
         raise ValueError("Training and validation share storm episodes")
+    validate_frame(train, "train", features)
+    validate_frame(validation, "validation", features)
     if kind == "boosting":
         model = build_model(n_estimators, learning_rate, max_depth)
     else:
@@ -198,6 +202,7 @@ def fit_model(
         "fit_seconds": fit_seconds,
         "validation_predict_seconds": predict_seconds,
         "bootstrap": bootstrap,
+        "validation_bootstrap": {"n_boot": N_BOOT, "seed": SEED} if bootstrap else None,
         "limitations": [
             "Whole-episode storm inputs are retrospective proxies.",
             "Histories use other training years and full-training smoothing priors.",
@@ -211,6 +216,8 @@ def save_run(result, directory, validation, train):
     """Save a complete validated run, including model round-trip and scoring evidence."""
     from .plots import calibration_plot, pr_curve_plot
     import matplotlib.pyplot as plt
+
+    train, validation = development_frames(train, validation)
 
     if Path(directory).exists():
         raise FileExistsError(
@@ -305,6 +312,7 @@ def tune_model(
         n_iter=min(n_trials, int(np.prod([len(v) for v in parameter_space.values()]))),
         random_state=SEED,
     ))
+    train, validation = development_frames(train, validation)
     started = time.perf_counter()
     best = None
     best_trial = None
@@ -332,6 +340,7 @@ def tune_model(
             validation, best.predictions.probability.to_numpy(), train, bootstrap=True
         )
         best.config["bootstrap"] = True
+        best.config["validation_bootstrap"] = {"n_boot": N_BOOT, "seed": SEED}
     table = pd.DataFrame(trials)
     table["selected"] = table.trial.eq(best_trial)
     best.tables["hyperparameter_trials"] = table
