@@ -37,6 +37,7 @@ Thumbs.db
 # Optional generated report exports
 reports/EDA_report.html
 reports/generated/
+/visualizations/
 
 # Local audit notes
 /docs/project_audit.md

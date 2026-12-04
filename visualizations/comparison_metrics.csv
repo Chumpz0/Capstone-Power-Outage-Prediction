@@ -1,9 +1,0 @@
-evaluation_year,predictor,pr_auc,brier,recall_top10,source,precision
-2024,always_train_rate,0.164821,0.138209,0.092773,notebooks\03_modeling.ipynb,6 decimal notebook display
-2024,family_rate,0.31154,0.124579,0.231641,notebooks\03_modeling.ipynb,6 decimal notebook display
-2024,county_history,0.367712,0.123843,0.269336,notebooks\03_modeling.ipynb,6 decimal notebook display
-2024,family_x_history,0.469056,0.11156,0.325781,notebooks\03_modeling.ipynb,6 decimal notebook display
-2024,logistic_regression,0.363576,0.125422,0.242383,notebooks\03_modeling.ipynb,6 decimal notebook display
-2024,selected_boosting,0.5903788824576005,0.098249808298757,0.3994140625,reports\optimization\2026-11-24\results.json,JSON full precision
-2025,benchmark,0.39898676795221033,0.11152235256407411,0.30296311227575085,reports\final_evaluation\2026-11-25\results.json,JSON full precision
-2025,final_model,0.5256060457015025,0.09961780317412948,0.38218101189276354,reports\final_evaluation\2026-11-25\results.json,JSON full precision
