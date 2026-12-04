@@ -206,12 +206,12 @@ The documented application is this capstone. Saved 2024 validation results are:
 
 | Predictor | Average precision (reported as PR-AUC) | Brier score | Brier skill | Recall at top 10% |
 |---|---:|---:|---:|---:|
-| Storm family rate x county history reference | 0.469056 | 0.111560 | 0.189567 | 32.58% |
+| Storm family rate x county history benchmark | 0.469056 | 0.111560 | 0.189567 | 32.58% |
 | Initial four-feature logistic regression | 0.363576 | 0.125422 | 0.088865 | 24.24% |
 
-Sources: [reference rules](../notebooks/03_modeling.ipynb) and [initial logistic regression](../notebooks/03_modeling.ipynb). The latter uses month, local hour, pre-storm peak, and preceding-hour outage share; it is not a result for all 36 candidate features.
+Sources: [benchmark rules](../notebooks/03_modeling.ipynb) and [initial logistic regression](../notebooks/03_modeling.ipynb). The latter uses month, local hour, pre-storm peak, and preceding-hour outage share; it is not a result for all 36 candidate features.
 
-The [evaluation criteria](../docs/evaluation.md), revised on 2026-10-27 after initial model results existed, require improved ranking over the reference and no worse Brier score or top-10% recall. Calibration, subgroup results, and episode-bootstrap uncertainty are reported separately. These are validation benchmarks, not final test performance or evidence of operational readiness.
+The [evaluation criteria](../docs/evaluation.md), revised on 2026-10-27 after initial model results existed, require improved ranking over the benchmark and no worse Brier score or top-10% recall. Calibration, subgroup results, and episode-bootstrap uncertainty are reported separately. These are validation benchmarks, not final test performance or evidence of operational readiness.
 
 ## Reflections on Data
 

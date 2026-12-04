@@ -20,9 +20,9 @@ with performance:
         b.metric("Brier score (lower is better)", f"{m['brier']:.3f}", f"{m['brier']-m['reference_brier']:+.3f}", delta_color="inverse")
         c.metric("Recall at top 10%", f"{m['recall_top10']:.1%}", f"{(m['recall_top10']-m['reference_recall_top10'])*100:+.1f} pp")
         st.caption(f"Frozen 2025 evaluation: {m['rows']:,} county-episode rows. No model fitting or test-label access occurs in this app.")
-        comparison = pd.DataFrame({"Metric": ["Average precision", "Brier score", "Recall at top 10%"], "Model": [m["pr_auc"], m["brier"], m["recall_top10"]], "Reference": [m["reference_pr_auc"], m["reference_brier"], m["reference_recall_top10"]]})
+        comparison = pd.DataFrame({"Metric": ["Average precision", "Brier score", "Recall at top 10%"], "Model": [m["pr_auc"], m["brier"], m["recall_top10"]], "Benchmark": [m["reference_pr_auc"], m["reference_brier"], m["reference_recall_top10"]]})
         st.dataframe(comparison, hide_index=True)
-        st.bar_chart(comparison, x="Metric", y=["Model", "Reference"], stack=False)
+        st.bar_chart(comparison, x="Metric", y=["Model", "Benchmark"], stack=False)
         st.caption("Scores are shown separately on a zero-based scale; lower Brier is better.")
         with st.expander("Evaluation limitations"):
             for item in result["limitations"]:

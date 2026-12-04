@@ -1,4 +1,4 @@
-"""Training-derived reference rules and explicit split scoring; no file or network I/O."""
+"""Training-derived benchmark rules and explicit split scoring; no file or network I/O."""
 
 import numpy as np
 import pandas as pd
@@ -118,7 +118,7 @@ def precision_at_top(y, p, share=TOP_SHARE):
 
 
 def bootstrap_gain(y, p, p_ref, episodes, n_boot=N_BOOT, seed=SEED):
-    """95% CI of PR-AUC(model) - PR-AUC(reference), resampling whole storm episodes."""
+    """95% CI of PR-AUC(model) - PR-AUC(benchmark), resampling whole storm episodes."""
     if n_boot < 1 or pd.isna(episodes).any():
         raise ValueError(
             "Bootstrap requires positive resample count and nonmissing episode IDs"
@@ -154,7 +154,7 @@ def calibration_deciles(y, p):
 
 
 def group_pr_auc(y, p, p_ref, groups):
-    """PR-AUC of the model and of the reference rule within each group (dict name -> boolean mask)."""
+    """PR-AUC of the model and of the benchmark within each group (dict name -> boolean mask)."""
     out = []
     for name, mask in groups.items():
         if y[mask].sum() == 0 or y[mask].sum() == mask.sum():

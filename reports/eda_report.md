@@ -240,6 +240,6 @@ The evidence supports the following modeling guidance:
 - Treat missing storm measurements as informative; fit any preprocessing on training data.
 - Account for non-linear relationships and correlated inputs when fitting and interpreting models.
 - Treat DQI as a shifting measurement-context feature, and distinguish whole-episode retrospective inputs from features available at a real prediction time.
-- Report calibration and subgroup behavior alongside ranking, and evaluate against the reproducible reference specified in [success criteria](../docs/evaluation.md).
+- Report calibration and subgroup behavior alongside ranking, and evaluate against the reproducible benchmark specified in [success criteria](../docs/evaluation.md).
 
 These recommendations follow the existing analyses. The report's figures and tables describe the current retrospective dataset, with the [data card](../docs/dataset.md) providing the fuller record of provenance and limitations.

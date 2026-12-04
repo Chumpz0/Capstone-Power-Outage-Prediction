@@ -7,10 +7,12 @@ the 24 hourly bins beginning at its first storm-report hour. The data support
 retrospective storm/outage research; whole-episode reports stand in for forecasts.
 Base-model train: 2017–2023 · development/calibration: 2024 · final test: 2025.
 The frozen 2025 evaluation is complete: AP **0.525606** versus **0.398987** for
-the reference; all three reference-relative criteria passed. See
+the storm-family and county-history benchmark; all three benchmark-relative criteria passed. See
 [final results](docs/evaluation.md#final-2025-results-2026-11-25).
 
 ## Start here
+
+**[Single-notebook project walkthrough](notebooks/00_project_walkthrough.ipynb)** covers the data audit, EDA, baseline fits, model selection, calibration and frozen 2025 results. Outputs are saved inline. For more detail on individual stages, see the notebooks below.
 
 1. [Data audit](notebooks/01_data_audit.ipynb): input availability, schema and denominators.
 2. [EDA](notebooks/02_eda.ipynb): event-level and modeling-dataset findings, displayed inline.
@@ -78,7 +80,7 @@ Freeze compares a sigmoid calibrator fitted on January-June 2024 with raw
 probabilities on July-December 2024, purging shared episodes from calibration
 fitting. It retains calibration only for better Brier without worse AP/top-10%
 recall. The base model is never refit. It saves the chosen predictor, frozen
-reference, source snapshot, checksummed manifest, and all 32,098 keyed 2025
+benchmark, source snapshot, checksummed manifest, and all 32,098 keyed 2025
 predictions **without reading test labels**. Benchmark measures latency and
 whole-process memory in a fresh CLI process. Score explicitly opens labels,
 requires exact key alignment and unchanged frozen artifacts/source, and saves
@@ -125,16 +127,16 @@ Progress is printed as JSON after each candidate and outer fold. The defaults
 require 148 model fits (12 candidates across 3 inner folds in each of 3 outer
 folds, plus 3 outer fits, a final 36-fit search, and a final model fit).
 
-Compare saved outer predictions with the reference without refitting any models:
+Compare saved outer predictions with the benchmark without refitting any models:
 
 ```powershell
 python -u -m outage_prediction.compare_cv --run-dir models/nested-1 --offline --n-boot 1000 --output-dir reports/generated/nested-reference-1
 ```
 
-This rebuilds the reference within each outer training fold, checks saved row keys
+This rebuilds the benchmark within each outer training fold, checks saved row keys
 and outcomes, and reports AP, Brier, and top-10% recall with paired episode-bootstrap
 intervals for AP gain. Output contains aggregate metrics only. See the
-[recorded comparison](docs/evaluation.md#outer-fold-reference-comparison) for the real-data results.
+[recorded comparison](docs/evaluation.md#outer-fold-benchmark-comparison) for the real-data results.
 
 Rebuilding large data is separate from analysis and is not required when the
 prepared release is available:

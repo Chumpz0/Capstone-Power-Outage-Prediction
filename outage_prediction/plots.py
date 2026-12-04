@@ -64,10 +64,10 @@ def calibration_plot(deciles, title):
 
 
 def pr_curve_plot(y, p, p_ref, title):
-    """Plot precision/recall and average precision for model and optional reference scores."""
+    """Plot precision/recall and average precision for model and optional benchmark scores."""
     fig, ax = plt.subplots(figsize=(5, 5), facecolor=SURFACE)
     ax.set_facecolor(SURFACE)
-    for pred, color, label in [(p_ref, GRAY, "reference rule"), (p, BLUE, "model")]:
+    for pred, color, label in [(p_ref, GRAY, "benchmark"), (p, BLUE, "model")]:
         if pred is None:
             continue
         prec, rec, _ = precision_recall_curve(y, pred)

@@ -36,14 +36,14 @@ saved 2024 predictions and metrics were reproduced to tolerance 1e-12.
    saved probabilities; it never fits or selects anything.
 
 Freeze snapshots 2025 features/predictions, the selected predictor, original base
-model/configuration, training-derived reference rates, excluded development
+model/configuration, training-derived benchmark rates, excluded development
 episode IDs, calibration membership/diagnostics, coverage sensitivity, code, and
 hashes. Released train/test histories are independently rebuilt from 2017-2023
 outcomes and checked without reading test outcomes. Full-training priors and
 retrospective storm inputs remain unchanged.
 
-The primary criteria remain AP > reference, Brier <= reference, and top-10%
-recall >= reference on identical rows. Top-10% flags ceil(0.1 * rows), with stable
+The primary criteria remain AP > benchmark, Brier <= benchmark, and top-10%
+recall >= benchmark on identical rows. Top-10% flags ceil(0.1 * rows), with stable
 feature-file ordering for ties. AP means sklearn average precision. Brier skill
 uses evaluation prevalence. A paired 95% AP-gain interval uses 1,000 whole-episode
 bootstrap draws, seed 42; it is separate from the three point criteria and excludes
@@ -63,19 +63,19 @@ reproduced for the same frozen predictor, but 2025 cannot guide subsequent model
 calibration, feature, or threshold selection. These results are held-out
 retrospective performance, not validation of operational forecasting.
 
-## Reference and success criteria
+## Benchmark and success criteria
 
-The reference is `clip(family_rate × hist_outage_rate / train_positive_rate, 0, 1)`.
+The benchmark is `clip(family_rate × hist_outage_rate / train_positive_rate, 0, 1)`.
 Family rate is the highest training outage rate among families present in a row.
 A row with no supported training family raises an error rather than producing NaN.
-Historical 2024 reference metrics are AP 0.469056, Brier 0.111560, and top-10%
-recall 32.5781%. Evaluate model/reference on identical rows at full precision:
+Historical 2024 benchmark metrics are AP 0.469056, Brier 0.111560, and top-10%
+recall 32.5781%. Evaluate model/benchmark on identical rows at full precision:
 
-1. Average precision must exceed the reference.
-2. Brier score must be no higher than the reference.
-3. Recall among the top 10% of rows must be no lower than the reference.
+1. Average precision must exceed the benchmark.
+2. Brier score must be no higher than the benchmark.
+3. Recall among the top 10% of rows must be no lower than the benchmark.
 
-These reference-relative criteria replaced earlier arbitrary numerical targets on
+These benchmark-relative criteria replaced earlier arbitrary numerical targets on
 2026-10-27, after initial logistic validation results existed. They are not a
 pre-training commitment. The old AP ≥ 0.52, Brier skill ≥ 0.25 and year-to-year
 AP-tolerance targets no longer apply.
@@ -122,7 +122,7 @@ The final inner search uses all training years and leaves 2024 out of selection.
 
 `evaluate(..., bootstrap=True)` explicitly requests the paired 95% percentile
 interval for AP gain, resampling whole episode IDs: 1,000 draws, seed 42.
-Supplying reference scores alone never starts bootstrapping. An interval above
+Supplying benchmark scores alone never starts bootstrapping. An interval above
 zero supports an improvement claim; it remains separate from the three checks.
 Historical feature-comparison intervals are exploratory and unadjusted for multiple
 comparisons. They condition on fitted models and do not include retraining uncertainty.
@@ -137,7 +137,7 @@ were correct. No remote repair was performed.
 
 See the [modeling notebook](../notebooks/03_modeling.ipynb) for historical comparisons
 and recorded run links. Further model changes use validation only; the final
-test evaluation compares the frozen model and training-derived reference on the
+test evaluation compares the frozen model and training-derived benchmark on the
 same rows, without tuning on the result.
 
 ## Optimization results: 2026-11-24
@@ -148,13 +148,13 @@ validation search and the final inner search in nested CV selected the same
 configuration: **300 estimators, learning rate 0.2, maximum depth 2**. Their saved
 models produced identical 2024 metrics:
 
-| 2024 metric | Selected model | Training-derived reference |
+| 2024 metric | Selected model | Training-derived benchmark |
 |---|---:|---:|
 | Average precision | 0.590379 | 0.469056 |
 | Brier score (lower is better) | 0.098250 | 0.111560 |
 | Recall in highest-risk 10% | 39.94% | 32.58% |
 
-All three reference-relative criteria passed. The direct search used these 2024
+All three benchmark-relative criteria passed. The direct search used these 2024
 scores for selection; the nested experiment did not. 2024 has been used in prior
 project development, so neither score is a fresh final holdout result.
 
@@ -177,7 +177,7 @@ above. No 2025 features or outcomes were loaded.
 
 Post-run validation passed all 20 unit/integration tests, Python compilation,
 all three notebook schema checks, source-hash matching, saved-model prediction
-reproduction, row alignment, independent metric/reference recomputation, inner
+reproduction, row alignment, independent metric/benchmark recomputation, inner
 selection checks, and outer/pooled score recomputation. Notebooks were schema
 validated, not executed. Bootstrap uncertainty was not requested for these runs.
 
@@ -188,41 +188,41 @@ Aggregate evidence: [results and provenance](../reports/optimization/2026-11-24/
 Models, plots, and row predictions remain in ignored local run directories
 `models/tuned-20261124-214757` and `models/nested-20261124-215019`.
 
-### Outer-fold reference comparison
+### Outer-fold benchmark comparison
 
 The saved outer predictions were compared with `family_x_history`, rebuilt using
 the same expanding-year, episode-purged training folds and fold-local histories.
 All 93,160 rows and their targets were matched by county/episode/year keys. No
 models were refit, no hyperparameters changed, and 2024/2025 were not loaded.
 
-| Outer year | Model AP | Reference AP | AP gain | Paired 95% interval for gain |
+| Outer year | Model AP | Benchmark AP | AP gain | Paired 95% interval for gain |
 |---|---:|---:|---:|---|
 | 2021 | 0.514840 | 0.363946 | 0.150894 | [0.127269, 0.175479] |
 | 2022 | 0.481226 | 0.364233 | 0.116994 | [0.100071, 0.132473] |
 | 2023 | 0.565612 | 0.454875 | 0.110737 | [0.095391, 0.127347] |
 | Pooled | 0.522248 | 0.397270 | 0.124978 | [0.114759, 0.135088] |
 
-| Outer year | Model Brier | Reference Brier | Model top-10% recall | Reference top-10% recall |
+| Outer year | Model Brier | Benchmark Brier | Model top-10% recall | Benchmark top-10% recall |
 |---|---:|---:|---:|---:|
 | 2021 | 0.102495 | 0.117012 | 37.29% | 28.09% |
 | 2022 | 0.096059 | 0.105460 | 37.69% | 30.99% |
 | 2023 | 0.104724 | 0.114674 | 37.29% | 31.21% |
 | Pooled | 0.100835 | 0.111939 | 37.79% | 30.57% |
 
-The model passed all three reference-relative point criteria in every outer year
+The model passed all three benchmark-relative point criteria in every outer year
 and in the pooled comparison. All AP-gain intervals were above zero. Intervals
 use 1,000 paired whole-episode resamples, seed 42; the pooled bootstrap keeps
 episodes spanning multiple years together. Year composition may vary across
 pooled resamples. Pooled top-10% recall ranks all years together; yearly scores
 allocate the risk budget separately within each year.
 
-These results support improvement over the reference across the observed years.
+These results support improvement over the benchmark across the observed years.
 Intervals condition on fitted models and exclude retraining/selection uncertainty;
 yearwise intervals are exploratory and unadjusted for multiple comparisons.
 They do not resolve the retrospective feature limitations or replace evaluation
 of a frozen model on 2025. The full test suite passed 23 tests after adding this
 comparison, including key alignment, target mismatch rejection, reproducibility,
-and zero paired gain when model scores equal reference scores.
+and zero paired gain when model scores equal benchmark scores.
 
 Aggregate evidence: [comparison table](../reports/optimization/2026-11-24/reference-comparison/reference_comparison.csv)
 and [bootstrap settings and provenance](../reports/optimization/2026-11-24/reference-comparison/summary.json).
@@ -243,7 +243,7 @@ and benchmarking. Every one of the **32,098** rows matched by county/episode;
 there were 7,866 episodes and 4,961 positive rows (15.46%). No test rows were
 dropped, and no model/calibration/threshold selection used the test outcomes.
 
-| 2025 metric | Frozen calibrated predictor | Training-derived reference | Criterion |
+| 2025 metric | Frozen calibrated predictor | Training-derived benchmark | Criterion |
 |---|---:|---:|---|
 | Average precision | **0.525606** | 0.398987 | Passed: higher |
 | Brier score | **0.099618** | 0.111522 | Passed: no higher |
@@ -251,14 +251,14 @@ dropped, and no model/calibration/threshold selection used the test outcomes.
 | Brier skill | 0.237637 | 0.146533 | Diagnostic |
 
 ROC-AUC was 0.823758. Flagging 3,210 rows caught 1,896 positives, versus 1,503
-for the reference: **393 additional positives** at the same illustrative risk
+for the benchmark: **393 additional positives** at the same illustrative risk
 budget. Top-10% precision was 59.07%. This budget is not a demonstrated crew
 capacity or an operational allocation policy.
 
 AP gain was **0.126619**, with a paired whole-episode 95% bootstrap interval
 **[0.110354, 0.143254]** (1,000 draws, seed 42). The interval supports improvement
-over the reference for the frozen predictions; it excludes retraining and
-selection uncertainty. AP exceeded the reference in all ten FEMA regions and
+over the benchmark for the frozen predictions; it excludes retraining and
+selection uncertainty. AP exceeded the benchmark in all ten FEMA regions and
 the six reported storm-family groups. These subgroup point estimates do not
 establish significance or improvement in every metric or every storm family.
 
@@ -305,7 +305,7 @@ Local bundles are `models/final-20261125-frozen`,
 predictions and labels remain local; no uploads were performed. The older
 modeling notebook is explicitly historical and does not read 2025 outcomes.
 
-The final result supports the selected predictor over its reference on held-out
+The final result supports the selected predictor over its benchmark on held-out
 2025 retrospective storm episodes. It does not remove whole-episode feature
 timing, training-history prior dependence, hour alignment, or coverage/denominator
 limitations. Forecast-time feature availability and chronological histories

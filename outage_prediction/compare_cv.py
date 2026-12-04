@@ -1,4 +1,4 @@
-"""Compare saved nested outer predictions with fold-local reference rules; never fit models."""
+"""Compare saved nested outer predictions with fold-local benchmark rules; never fit models."""
 
 import argparse
 import json
